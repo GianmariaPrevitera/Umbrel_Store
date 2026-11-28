@@ -96,6 +96,17 @@ textarea::placeholder{color:var(--muted)}
 }
 .add-inner{min-height:0;overflow:hidden}
 .files{display:flex;gap:8px;flex-wrap:wrap}
+a.ic{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.fl{margin-top:8px;font-size:13px}
+.fl summary{cursor:pointer;color:var(--muted)}
+.fl a{display:flex;justify-content:space-between;gap:12px;padding:5px 0;color:var(--primary);text-decoration:none;word-break:break-word}
+.fl a span{color:var(--muted);white-space:nowrap}
+.tools{display:flex;gap:8px;margin-bottom:12px}
+.tools input,.tools select{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:9px;padding:7px 10px;font:inherit;font-size:14px;outline:0}
+.tools input{flex:1;min-width:0}
+.tools input:focus,.tools select:focus{border-color:var(--primary)}
+.drop{position:fixed;inset:12px;display:none;align-items:center;justify-content:center;border:2px dashed var(--primary);border-radius:18px;background:rgba(6,111,209,.1);color:var(--primary);font-size:18px;font-weight:500;z-index:50;pointer-events:none}
+.drop.on{display:flex}
 </style>
 </head>
 <body>
@@ -116,7 +127,7 @@ textarea::placeholder{color:var(--muted)}
 
   <div class="card add" id="addPanel">
     <div class="add-inner">
-      <textarea id="urls" rows="1" placeholder="Incolla link o magnet, uno per riga"></textarea>
+      <textarea id="urls" rows="1" placeholder="Incolla link, magnet o link Spotify / Apple Music, uno per riga"></textarea>
       <div class="add-row">
         <div class="files">
           <label class="btn" for="torrent">Carica .torrent</label>
@@ -134,11 +145,24 @@ textarea::placeholder{color:var(--muted)}
     <button class="tab" data-tab="waiting">In coda<span id="cWaiting">0</span></button>
     <button class="tab" data-tab="stopped">Completati<span id="cStopped">0</span></button>
     <button class="tab" data-tab="m3u">M3U<span id="cM3u">0</span></button>
+    <button class="tab" data-tab="music">Musica<span id="cMusic">0</span></button>
+  </div>
+
+  <div class="tools">
+    <input id="q" type="search" placeholder="Cerca per nome" autocomplete="off">
+    <select id="sort" aria-label="Ordina per">
+      <option value="default">Predefinito</option>
+      <option value="name">Nome</option>
+      <option value="size">Dimensione</option>
+      <option value="progress">Progresso</option>
+      <option value="speed">Velocità</option>
+    </select>
   </div>
 
   <div id="list" class="list"></div>
 </div>
 <div id="toast" class="toast"></div>
+<div id="drop" class="drop">Rilascia qui i file .torrent o .m3u</div>
 
 <script src="config.js"></script>
 <script>
@@ -150,8 +174,8 @@ textarea::placeholder{color:var(--muted)}
   var SECRET = window.ARIA2_SECRET || '';
   var TOKEN = 'token:' + SECRET;
   var KEYS = ['gid','status','totalLength','completedLength','downloadSpeed','uploadSpeed','files','bittorrent','errorMessage'];
-  var tab = 'active';
-  var data = {active:[], waiting:[], stopped:[], m3u:[]};
+  var tab = 'active', query = '', sortBy = 'default';
+  var data = {active:[], waiting:[], stopped:[], m3u:[], music:[]};
   var seq = 0;
 
   function $(id){ return document.getElementById(id); }
@@ -167,6 +191,16 @@ textarea::placeholder{color:var(--muted)}
     if(!isFinite(sec) || sec <= 0) return '';
     var h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s = Math.floor(sec%60);
     return h ? h+'h '+m+'m' : m ? m+'m '+s+'s' : s+'s';
+  }
+  function fmtHms(n){
+    n = Math.max(0, Math.floor(Number(n) || 0));
+    function p(x){ return (x < 10 ? '0' : '') + x; }
+    return p(Math.floor(n/3600)) + ':' + p(Math.floor(n%3600/60)) + ':' + p(n%60);
+  }
+  function fileUrl(p){
+    var pre = '/downloads/';
+    if(!p || p.indexOf(pre) !== 0) return null;
+    return '/files/' + p.slice(pre.length).split('/').map(encodeURIComponent).join('/');
   }
   function nameOf(d){
     if(d.bittorrent && d.bittorrent.info && d.bittorrent.info.name) return d.bittorrent.info.name;
@@ -215,21 +249,48 @@ textarea::placeholder{color:var(--muted)}
 
   var M3U_LABEL = {queued:'In coda', running:'Conversione', done:'Completato', error:'Errore', skipped:'Già presente', cancelled:'Annullato'};
   function renderM3u(el){
-    if(!data.m3u.length){
-      el.innerHTML = '<div class="card empty">Nessuna conversione .m3u</div>';
+    var jobs = data.m3u.filter(function(j){ return !query || j.name.toLowerCase().indexOf(query) >= 0; });
+    if(!jobs.length){
+      el.innerHTML = '<div class="card empty">' + (data.m3u.length ? 'Nessun risultato' : 'Nessuna conversione .m3u') + '</div>';
       return;
     }
-    var hasDone = data.m3u.some(function(j){ return ['done','error','skipped','cancelled'].indexOf(j.status) >= 0; });
+    var hasDone = jobs.some(function(j){ return ['done','error','skipped','cancelled'].indexOf(j.status) >= 0; });
     el.innerHTML = (hasDone ? '<div><button class="btn" data-act="m3u-clear">Svuota elenco</button></div>' : '') +
-      data.m3u.map(function(j){
+      jobs.map(function(j){
         var fin = ['done','error','skipped','cancelled'].indexOf(j.status) >= 0;
         var cls = j.status === 'done' ? 'done' : j.status === 'error' ? 'err' : (j.status === 'skipped' || j.status === 'cancelled') ? 'pause' : '';
         var meta = [M3U_LABEL[j.status] || j.status];
-        if(j.status === 'running'){ meta.push(j.percent + '%'); var e = fmtEta(j.eta); if(e) meta.push(e); }
+        if(j.status === 'running'){ meta.push(j.percent + '%'); meta.push('Trascorso ' + fmtHms(j.elapsed)); meta.push('ETA ' + (j.eta >= 0 ? fmtHms(j.eta) : 'N/D')); }
         if(j.message) meta.push(j.message);
+        var dl = j.status === 'done' ? '<a class="ic" href="/files/'+encodeURIComponent(j.name + '.mp4')+'" download title="Scarica sul PC">⬇</a>' : '';
+        var btn = dl + (fin ? '<button class="ic" data-act="m3u-clear-one" data-id="'+j.id+'" title="Rimuovi">✕</button>'
+                      : '<button class="ic" data-act="m3u-cancel" data-id="'+j.id+'" title="Annulla">✕</button>');
+        return '<div class="card item"><div class="top"><div class="name">'+esc(j.name)+'.mp4</div><div class="acts">'+btn+'</div></div>'
+          + '<div class="bar '+cls+'"><i style="width:'+(j.status === 'done' ? 100 : j.percent)+'%"></i></div>'
+          + '<div class="meta">'+meta.map(function(m){ return '<span>'+esc(m)+'</span>'; }).join('')+'</div></div>';
+      }).join('');
+  }
+
+  var MUSIC_LABEL = {queued:'In coda', running:'Download', done:'Completato', error:'Errore', cancelled:'Annullato'};
+  function isMusic(u){ return /^https?:\/\/([\w.-]+\.)?(spotify\.com|spotify\.link|music\.apple\.com)\//i.test(u); }
+  function renderMusic(el){
+    var jobs = data.music.filter(function(j){ return !query || j.name.toLowerCase().indexOf(query) >= 0; });
+    if(!jobs.length){
+      el.innerHTML = '<div class="card empty">' + (data.music.length ? 'Nessun risultato' : 'Nessun download musicale') + '</div>';
+      return;
+    }
+    var hasDone = jobs.some(function(j){ return ['done','error','cancelled'].indexOf(j.status) >= 0; });
+    el.innerHTML = (hasDone ? '<div><button class="btn" data-act="music-clear">Svuota elenco</button></div>' : '') +
+      jobs.map(function(j){
+        var fin = ['done','error','cancelled'].indexOf(j.status) >= 0;
+        var cls = j.status === 'done' ? 'done' : j.status === 'error' ? 'err' : j.status === 'cancelled' ? 'pause' : '';
+        var meta = [MUSIC_LABEL[j.status] || j.status];
+        if(j.status === 'running'){ meta.push(j.percent + '%'); meta.push('Trascorso ' + fmtHms(j.elapsed)); }
+        if(j.message) meta.push(j.message);
+        if(j.status === 'done' && j.path) meta.push('Downloads/' + j.path);
         var btn = fin ? '<button class="ic" data-act="m3u-clear-one" data-id="'+j.id+'" title="Rimuovi">✕</button>'
                       : '<button class="ic" data-act="m3u-cancel" data-id="'+j.id+'" title="Annulla">✕</button>';
-        return '<div class="card item"><div class="top"><div class="name">'+esc(j.name)+'.mp4</div><div class="acts">'+btn+'</div></div>'
+        return '<div class="card item"><div class="top"><div class="name">'+esc(j.name)+'</div><div class="acts">'+btn+'</div></div>'
           + '<div class="bar '+cls+'"><i style="width:'+(j.status === 'done' ? 100 : j.percent)+'%"></i></div>'
           + '<div class="meta">'+meta.map(function(m){ return '<span>'+esc(m)+'</span>'; }).join('')+'</div></div>';
       }).join('');
@@ -237,7 +298,12 @@ textarea::placeholder{color:var(--muted)}
 
   function fetchM3u(){
     return fetch('/m3u/jobs').then(function(r){ return r.json(); })
-      .then(function(j){ data.m3u = j.jobs || []; render(); })
+      .then(function(j){
+        var all = j.jobs || [];
+        data.m3u = all.filter(function(x){ return x.kind !== 'music'; });
+        data.music = all.filter(function(x){ return x.kind === 'music'; });
+        render();
+      })
       .catch(function(){});
   }
   function m3uPost(path, body){
@@ -250,14 +316,28 @@ textarea::placeholder{color:var(--muted)}
     $('cWaiting').textContent = data.waiting.length;
     $('cStopped').textContent = data.stopped.length;
     $('cM3u').textContent = data.m3u.length;
+    $('cMusic').textContent = data.music.length;
     var el = $('list');
     if(tab === 'm3u'){ renderM3u(el); return; }
-    var items = data[tab];
+    if(tab === 'music'){ renderMusic(el); return; }
+    var all = data[tab];
+    var items = all.filter(function(d){ return !query || nameOf(d).toLowerCase().indexOf(query) >= 0; });
+    var canReorder = tab === 'waiting' && !query && sortBy === 'default';
+    if(sortBy !== 'default'){
+      var num = function(d, k){ return Number(d[k]) || 0; };
+      var pctOf = function(d){ var t = num(d, 'totalLength'); return t ? num(d, 'completedLength') / t : 0; };
+      items = items.slice().sort(function(a, b){
+        if(sortBy === 'name') return nameOf(a).localeCompare(nameOf(b), 'it', {numeric:true, sensitivity:'base'});
+        if(sortBy === 'size') return num(b, 'totalLength') - num(a, 'totalLength');
+        if(sortBy === 'progress') return pctOf(b) - pctOf(a);
+        return num(b, 'downloadSpeed') - num(a, 'downloadSpeed');
+      });
+    }
     if(!items.length){
-      el.innerHTML = '<div class="card empty">' + (tab === 'active' ? 'Nessun download attivo' : tab === 'waiting' ? 'Nessun download in coda' : 'Nessun download completato') + '</div>';
+      el.innerHTML = '<div class="card empty">' + (all.length ? 'Nessun risultato' : tab === 'active' ? 'Nessun download attivo' : tab === 'waiting' ? 'Nessun download in coda' : 'Nessun download completato') + '</div>';
       return;
     }
-    el.innerHTML = items.map(function(d){
+    el.innerHTML = items.map(function(d, idx){
       var total = Number(d.totalLength)||0, done = Number(d.completedLength)||0, speed = Number(d.downloadSpeed)||0;
       var pct = total ? Math.min(100, done/total*100) : 0;
       var cls = d.status === 'complete' ? 'done' : (d.status === 'error' || d.status === 'removed') ? 'err' : d.status === 'paused' ? 'pause' : '';
@@ -273,13 +353,27 @@ textarea::placeholder{color:var(--muted)}
       else if(d.status === 'complete'){ meta.push('Completato'); if(total) meta.push(fmtBytes(total)); }
       else if(d.status === 'error'){ meta.push('Errore' + (d.errorMessage ? ': ' + d.errorMessage : '')); }
       else { meta.push('Rimosso'); }
-      var btns = '';
+      var btns = '', flist = '';
+      if(total > 0 && done >= total){
+        var fl = (d.files || []).filter(function(f){ return f.selected !== 'false' && fileUrl(f.path); });
+        if(fl.length === 1){
+          btns += '<a class="ic" href="'+esc(fileUrl(fl[0].path))+'" download title="Scarica sul PC">⬇</a>';
+        } else if(fl.length > 1){
+          flist = '<details class="fl"><summary>Scarica file ('+fl.length+')</summary>' + fl.map(function(f){
+            return '<a href="'+esc(fileUrl(f.path))+'" download><div>'+esc(f.path.split('/').pop())+'</div><span>'+fmtBytes(f.length)+'</span></a>';
+          }).join('') + '</details>';
+        }
+      }
+      if(canReorder){
+        if(idx > 0) btns += '<button class="ic" data-act="up" data-gid="'+d.gid+'" title="Sposta su">▲</button>';
+        if(idx < items.length - 1) btns += '<button class="ic" data-act="down" data-gid="'+d.gid+'" title="Sposta giù">▼</button>';
+      }
       if(d.status === 'active' || d.status === 'waiting') btns += '<button class="ic" data-act="pause" data-gid="'+d.gid+'" title="Pausa">❚❚</button>';
       if(d.status === 'paused') btns += '<button class="ic" data-act="resume" data-gid="'+d.gid+'" title="Riprendi">▶</button>';
       btns += '<button class="ic" data-act="remove" data-status="'+d.status+'" data-gid="'+d.gid+'" title="Rimuovi">✕</button>';
       return '<div class="card item"><div class="top"><div class="name">'+esc(nameOf(d))+'</div><div class="acts">'+btns+'</div></div>'
         + '<div class="bar '+cls+'"><i style="width:'+(d.status === 'complete' ? 100 : pct)+'%"></i></div>'
-        + '<div class="meta">'+meta.map(function(m){ return '<span>'+esc(m)+'</span>'; }).join('')+'</div></div>';
+        + '<div class="meta">'+meta.map(function(m){ return '<span>'+esc(m)+'</span>'; }).join('')+'</div>' + flist + '</div>';
     }).join('');
   }
 
@@ -294,12 +388,13 @@ textarea::placeholder{color:var(--muted)}
     var b = e.target.closest('[data-act]'); if(!b) return;
     var gid = b.dataset.gid, act = b.dataset.act, p;
     if(act === 'm3u-cancel'){ m3uPost('cancel', {id: b.dataset.id}).then(fetchM3u).catch(function(err){ toast(err.message); }); return; }
-    if(act === 'm3u-clear' || act === 'm3u-clear-one'){
+    if(act === 'm3u-clear' || act === 'music-clear' || act === 'm3u-clear-one'){
       if(act === 'm3u-clear-one'){ m3uPost('remove', {id: b.dataset.id}).then(fetchM3u).catch(function(err){ toast(err.message); }); }
-      else { m3uPost('clear').then(fetchM3u).catch(function(err){ toast(err.message); }); }
+      else { m3uPost('clear', {kind: act === 'music-clear' ? 'music' : 'm3u'}).then(fetchM3u).catch(function(err){ toast(err.message); }); }
       return;
     }
-    if(act === 'pause') p = rpc('aria2.pause', [gid]);
+    if(act === 'up' || act === 'down') p = rpc('aria2.changePosition', [gid, act === 'up' ? -1 : 1, 'POS_CUR']);
+    else if(act === 'pause') p = rpc('aria2.pause', [gid]);
     else if(act === 'resume') p = rpc('aria2.unpause', [gid]);
     else {
       var st = b.dataset.status;
@@ -313,43 +408,69 @@ textarea::placeholder{color:var(--muted)}
   $('add').addEventListener('click', function(){
     var lines = $('urls').value.split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
     if(!lines.length){ toast('Incolla almeno un link'); return; }
-    Promise.all(lines.map(function(u){ return rpc('aria2.addUri', [[u]]); }))
-      .then(function(){ $('urls').value = ''; toast(lines.length > 1 ? 'Download aggiunti' : 'Download aggiunto'); tab = 'active'; refresh(); })
+    var music = lines.filter(isMusic), rest = lines.filter(function(u){ return !isMusic(u); });
+    Promise.all(rest.map(function(u){ return rpc('aria2.addUri', [[u]]); })
+        .concat(music.map(function(u){ return m3uPost('music', {url: u}); })))
+      .then(function(){
+        $('urls').value = ''; toast(lines.length > 1 ? 'Download aggiunti' : 'Download aggiunto');
+        switchTab(rest.length ? 'active' : 'music'); refresh(); fetchM3u();
+      })
       .catch(function(err){ toast(err.message); });
   });
 
-  $('torrent').addEventListener('change', function(e){
-    var files = Array.prototype.slice.call(e.target.files || []);
-    if(!files.length) return;
-    Promise.all(files.map(function(f){
-      return new Promise(function(res, rej){
-        var r = new FileReader();
-        r.onload = function(){ res(String(r.result).split(',')[1]); };
-        r.onerror = function(){ rej(new Error('Lettura file non riuscita')); };
-        r.readAsDataURL(f);
-      }).then(function(b64){ return rpc('aria2.addTorrent', [b64]); });
-    })).then(function(){ toast('Torrent aggiunto'); refresh(); })
+  function switchTab(name){
+    tab = name;
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(t){ t.classList.toggle('on', t.dataset.tab === name); });
+  }
+  function readFile(f, asText){
+    return new Promise(function(res, rej){
+      var r = new FileReader();
+      r.onload = function(){ res(asText ? String(r.result) : String(r.result).split(',')[1]); };
+      r.onerror = function(){ rej(new Error('Lettura file non riuscita')); };
+      if(asText) r.readAsText(f); else r.readAsDataURL(f);
+    });
+  }
+  function addTorrents(files){
+    return Promise.all(files.map(function(f){
+      return readFile(f, false).then(function(b64){ return rpc('aria2.addTorrent', [b64]); });
+    })).then(function(){ toast(files.length > 1 ? 'Torrent aggiunti' : 'Torrent aggiunto'); refresh(); })
       .catch(function(err){ toast(err.message); });
-    e.target.value = '';
-  });
-
-  $('m3u').addEventListener('change', function(e){
-    var files = Array.prototype.slice.call(e.target.files || []);
-    e.target.value = '';
-    if(!files.length) return;
-    Promise.all(files.map(function(f){
-      return new Promise(function(res, rej){
-        var r = new FileReader();
-        r.onload = function(){ res(String(r.result)); };
-        r.onerror = function(){ rej(new Error('Lettura file non riuscita')); };
-        r.readAsText(f);
-      }).then(function(text){ return m3uPost('upload', {name: f.name, content: text}); });
+  }
+  function addPlaylists(files){
+    return Promise.all(files.map(function(f){
+      return readFile(f, true).then(function(text){ return m3uPost('upload', {name: f.name, content: text}); });
     })).then(function(){
       toast(files.length > 1 ? 'Playlist aggiunte' : 'Playlist aggiunta');
-      tab = 'm3u';
-      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(t){ t.classList.toggle('on', t.dataset.tab === 'm3u'); });
+      switchTab('m3u');
       fetchM3u();
     }).catch(function(err){ toast(err.message); });
+  }
+  function handleFiles(list){
+    var files = Array.prototype.slice.call(list || []);
+    var torrents = files.filter(function(f){ return /\.torrent$/i.test(f.name); });
+    var lists = files.filter(function(f){ return /\.m3u8?$/i.test(f.name); });
+    if(torrents.length) addTorrents(torrents);
+    if(lists.length) addPlaylists(lists);
+    if(files.length && !torrents.length && !lists.length) toast('Formato non supportato: usa .torrent o .m3u');
+  }
+
+  $('torrent').addEventListener('change', function(e){ var f = e.target.files; handleFiles(f); e.target.value = ''; });
+  $('m3u').addEventListener('change', function(e){ var f = e.target.files; handleFiles(f); e.target.value = ''; });
+
+  // ricerca e ordinamento
+  $('q').addEventListener('input', function(e){ query = e.target.value.trim().toLowerCase(); render(); });
+  $('sort').addEventListener('change', function(e){ sortBy = e.target.value; render(); });
+
+  // trascina e rilascia
+  var dragDepth = 0;
+  function hasFiles(e){ return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0; }
+  window.addEventListener('dragenter', function(e){ if(!hasFiles(e)) return; e.preventDefault(); dragDepth++; $('drop').classList.add('on'); });
+  window.addEventListener('dragover', function(e){ if(hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', function(e){ if(!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if(!dragDepth) $('drop').classList.remove('on'); });
+  window.addEventListener('drop', function(e){
+    if(!hasFiles(e)) return;
+    e.preventDefault(); dragDepth = 0; $('drop').classList.remove('on');
+    handleFiles(e.dataTransfer.files);
   });
 
   var toggleAdd = $('toggleAdd');

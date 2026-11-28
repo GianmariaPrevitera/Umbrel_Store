@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-aria2
 category: files
 name: aria2
-version: "1.4.2"
+version: "1.7.0"
 tagline: Download manager con interfaccia minimale
 description: >-
   aria2 è un download manager leggero e velocissimo, con una semplice interfaccia web.
@@ -14,9 +14,9 @@ description: >-
   I file vengono salvati nella cartella Downloads di umbrelOS.
 
 
-  Incolla link o magnet, oppure carica un file .torrent o una playlist .m3u (convertita in mp4): nessuna configurazione necessaria. Al primo avvio vengono scaricati aria2 e ffmpeg, quindi serve connessione a internet.
+  Incolla link o magnet, link Spotify e Apple Music (scaricati in MP3 con tag), oppure carica un file .torrent o una playlist .m3u (convertita in mp4): nessuna configurazione necessaria. Al primo avvio vengono scaricati aria2 e ffmpeg, quindi serve connessione a internet.
 releaseNotes: >-
-  Scheda M3U: tempo stimato di conversione più stabile e preciso.
+  Nuova scheda Musica: incolla un link Spotify o Apple Music (brano, album, playlist) e ottieni gli MP3 con tag (artista, album, disco, traccia, anno, testo) in Downloads/Musica.
 developer: Gianmaria
 website: https://aria2.github.io
 dependencies: []

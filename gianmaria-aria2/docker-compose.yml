@@ -52,7 +52,7 @@ services:
       - ${UMBREL_ROOT}/data/storage/downloads:/downloads
 
   m3u:
-    # Converte playlist .m3u (HLS) in mp4 con ffmpeg; i file finiscono in Downloads
+    # Converte playlist .m3u (HLS) in mp4 con ffmpeg e scarica Spotify / Apple Music in MP3; i file finiscono in Downloads
     image: alpine:3.20
     restart: on-failure
     entrypoint: ["/bin/sh", "-c"]
@@ -63,12 +63,13 @@ services:
     environment:
       OUT_DIR: /downloads
       MAX_JOBS: "3"
+      MUSIC_JOBS: "4"
     volumes:
       - ${APP_DATA_DIR}/m3u:/app:ro
       - ${UMBREL_ROOT}/data/storage/downloads:/downloads
 
   webui:
-    # Interfaccia web minimale inclusa nell'app (cartella webui/); /jsonrpc è inoltrato ad aria2
+    # Interfaccia web minimale inclusa nell'app (cartella webui/); /jsonrpc è inoltrato ad aria2, /files/ serve Downloads in sola lettura
     image: nginx:1.27-alpine
     restart: on-failure
     environment:
@@ -89,6 +90,11 @@ services:
           client_max_body_size 5m;
           resolver 127.0.0.11 valid=10s;
           location ~ ^/(config\.js|service-worker\.js|index\.html)$ {
+            add_header Cache-Control "no-store";
+          }
+          location /files/ {
+            alias /downloads/;
+            add_header Content-Disposition "attachment";
             add_header Cache-Control "no-store";
           }
           location = /jsonrpc {
@@ -112,3 +118,4 @@ services:
         exec nginx -g "daemon off;"
     volumes:
       - ${APP_DATA_DIR}/webui:/usr/share/nginx/html
+      - ${UMBREL_ROOT}/data/storage/downloads:/downloads:ro

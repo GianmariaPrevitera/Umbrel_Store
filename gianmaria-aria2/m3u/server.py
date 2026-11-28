@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Converte playlist .m3u (HLS) in mp4 con ffmpeg: video alla massima risoluzione,
-audio e sottotitoli italiano/inglese. Stessa logica dello script shell originale."""
-import collections, json, os, queue, re, subprocess, threading, time, uuid
+audio e sottotitoli italiano/inglese. Stessa logica dello script shell originale.
+In più scarica in MP3 (con tag) i link Spotify / Apple Music tramite MusicDownload.py."""
+import collections, json, os, queue, re, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OUT_DIR = os.environ.get('OUT_DIR', '/downloads')
 MAX_JOBS = int(os.environ.get('MAX_JOBS', '3'))
+MUSIC_JOBS = int(os.environ.get('MUSIC_JOBS', '4'))   # download Spotify / Apple Music in parallelo
+MUSIC_DIR = os.path.join(OUT_DIR, 'Musica')
+HERE = os.path.dirname(os.path.abspath(__file__))
+MUSIC_RE = re.compile(r'^https?://([\w.-]+\.)?(spotify\.com|spotify\.link|music\.apple\.com)/', re.I)
 PORT = int(os.environ.get('PORT', '8080'))
+WAIT_TIME = int(os.environ.get('WAIT_TIME', '5'))
 # ffmpeg può aprire solo questi protocolli: niente file locali
 WL = 'http,https,tcp,tls,crypto'
 FINISHED = ('done', 'error', 'skipped', 'cancelled')
@@ -14,6 +20,7 @@ FINISHED = ('done', 'error', 'skipped', 'cancelled')
 jobs = collections.OrderedDict()
 lock = threading.Lock()
 pending = queue.Queue()
+music_pending = queue.Queue()
 
 
 def safe_name(n):
@@ -60,7 +67,7 @@ def parse_playlist(text):
 
 
 def build_cmd(p, tmp):
-    cmd = ['ffmpeg', '-hide_banner', '-nostdin', '-n', '-nostats', '-progress', 'pipe:1']
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-nostats', '-progress', 'pipe:1']
     inputs = [p['video']]
     maps = ['-map', '0:v:0']
     codecs = ['-c:v', 'copy']
@@ -100,7 +107,7 @@ def build_cmd(p, tmp):
 
 
 def public(j):
-    return {k: j[k] for k in ('id', 'name', 'status', 'percent', 'eta', 'message')}
+    return {k: j[k] for k in ('id', 'kind', 'name', 'status', 'percent', 'eta', 'elapsed', 'message', 'path')}
 
 
 def fail(job, msg):
@@ -157,35 +164,24 @@ def run_job(job):
             errbuf.append(l.strip())
     threading.Thread(target=drain, daemon=True).start()
 
-    samples = collections.deque()   # (istante, secondi di video scaricati) ultimi ~60 s
-    smooth = None                   # (eta stimato, istante)
+    last_t, last_out, speed = time.time(), 0.0, 0.0   # speed = secondi di video al secondo
     for line in proc.stdout:
         m = re.match(r'out_time_(?:us|ms)=(\d+)', line)
         if not m:
             continue
-        done = int(m.group(1)) / 1000000.0
+        out = int(m.group(1)) / 1000000.0
         now = time.time()
-        pct = max(0, min(100, int(100 * done / duration)))
-        samples.append((now, done))
-        while len(samples) > 2 and now - samples[0][0] > 60:
-            samples.popleft()
-        elapsed = now - start
-        eta = -1
-        if elapsed >= 5 and done > 0:
-            overall = done / elapsed
-            span = now - samples[0][0]
-            window = (done - samples[0][1]) / span if span >= 3 else overall
-            rate = 0.5 * window + 0.5 * overall
-            if rate > 0:
-                raw = max(0.0, (duration - done) / rate)
-                if smooth:
-                    expected = smooth[0] - (now - smooth[1])   # conto alla rovescia naturale
-                    raw = 0.9 * expected + 0.1 * raw if expected > 0 else raw
-                smooth = (raw, now)
-                eta = int(raw)
+        dt = now - last_t
+        if dt >= 1:
+            inst = (out - last_out) / dt
+            speed = inst if speed == 0 else (speed * 8 + inst * 2) / 10
+            last_t, last_out = now, out
+        pct = max(0, min(100, int(100 * out / duration)))
+        eta = int(max(0.0, duration - out) / speed) if speed > 0 else -1
         with lock:
             job['percent'] = pct
             job['eta'] = eta
+            job['elapsed'] = int(now - start)
     rc = proc.wait()
     job['proc'] = None
 
@@ -209,7 +205,69 @@ def run_job(job):
     job['content'] = ''
 
 
-def worker():
+def run_music(job):
+    """Spotify / Apple Music: lancia MusicDownload.py e ne legge l'output (stesso formato dell'app Downloader)."""
+    if job['cancel']:
+        with lock:
+            job['status'] = 'cancelled'
+        return
+    with lock:
+        job['status'] = 'running'
+        job['message'] = ''
+    start = time.time()
+    try:
+        proc = subprocess.Popen([sys.executable, '-u', os.path.join(HERE, 'MusicDownload.py'),
+                                 job['url'], '-o', MUSIC_DIR],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    except Exception as e:
+        return fail(job, str(e))
+    job['proc'] = proc
+    errors, total, path, last_err, tail, first = 0, 0, '', '', '', True
+    for line in proc.stdout:
+        line = line.strip()
+        if not line:
+            continue
+        tail = line
+        m = re.match(r'\[(\d+)/(\d+)\]\s*(.*)', line)
+        with lock:
+            job['elapsed'] = int(time.time() - start)
+            if m:
+                n, total = int(m.group(1)), int(m.group(2))
+                job['percent'] = int((n - 1) / total * 100)
+                job['message'] = 'traccia %d/%d: %s' % (n, total, m.group(3))
+            elif line.startswith('Salvato in:'):
+                path = line.split(':', 1)[1].strip()
+            elif line.startswith('errore:'):
+                errors, last_err = errors + 1, line[7:].strip()
+            elif first:
+                job['name'] = line
+        first = False
+    rc = proc.wait()
+    job['proc'] = None
+    with lock:
+        if job['cancel']:
+            job['status'], job['message'] = 'cancelled', ''
+        elif rc != 0 or (total and errors >= total):
+            job['status'], job['message'] = 'error', last_err or tail or 'uscita con codice %d' % rc
+        else:
+            job['status'] = 'done'
+            job['percent'] = 100
+            job['message'] = ('%d tracce non scaricate: %s' % (errors, last_err)) if errors else ''
+            if path:
+                job['path'] = os.path.relpath(path, OUT_DIR) if path.startswith(OUT_DIR) else path
+
+
+def music_worker():
+    while True:
+        job = music_pending.get()
+        try:
+            run_music(job)
+        except Exception as e:
+            fail(job, str(e))
+
+
+def worker(slot):
+    time.sleep(slot * WAIT_TIME)
     while True:
         job = pending.get()
         try:
@@ -253,9 +311,9 @@ class Handler(BaseHTTPRequestHandler):
             content = d.get('content')
             if not isinstance(content, str) or '#EXTM3U' not in content:
                 return self.reply({'error': 'Non sembra una playlist .m3u'}, 400)
-            job = {'id': uuid.uuid4().hex[:10], 'name': safe_name(d.get('name', 'video')),
+            job = {'id': uuid.uuid4().hex[:10], 'kind': 'm3u', 'path': '', 'name': safe_name(d.get('name', 'video')),
                    'content': content, 'status': 'queued', 'percent': 0, 'eta': -1,
-                   'message': '', 'cancel': False, 'proc': None}
+                   'message': '', 'elapsed': 0, 'cancel': False, 'proc': None}
             with lock:
                 jobs[job['id']] = job
                 while len(jobs) > 100:
@@ -264,6 +322,17 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     del jobs[old]
             pending.put(job)
+            return self.reply({'id': job['id']})
+        if path == '/music':
+            url = str(d.get('url', '')).strip()
+            if not MUSIC_RE.match(url):
+                return self.reply({'error': 'Link Spotify o Apple Music non valido'}, 400)
+            job = {'id': uuid.uuid4().hex[:10], 'kind': 'music', 'path': '', 'name': url, 'url': url,
+                   'status': 'queued', 'percent': 0, 'eta': -1, 'message': '', 'elapsed': 0,
+                   'cancel': False, 'proc': None}
+            with lock:
+                jobs[job['id']] = job
+            music_pending.put(job)
             return self.reply({'id': job['id']})
         if path == '/cancel':
             with lock:
@@ -284,14 +353,18 @@ class Handler(BaseHTTPRequestHandler):
                     del jobs[j['id']]
             return self.reply({'ok': True})
         if path == '/clear':
+            kind = d.get('kind')
             with lock:
-                for k in [k for k, v in jobs.items() if v['status'] in FINISHED]:
+                for k in [k for k, v in jobs.items()
+                          if v['status'] in FINISHED and (not kind or v['kind'] == kind)]:
                     del jobs[k]
             return self.reply({'ok': True})
         self.reply({'error': 'not found'}, 404)
 
 
 if __name__ == '__main__':
-    for _ in range(MAX_JOBS):
-        threading.Thread(target=worker, daemon=True).start()
+    for slot in range(MAX_JOBS):
+        threading.Thread(target=worker, args=(slot,), daemon=True).start()
+    for _ in range(MUSIC_JOBS):
+        threading.Thread(target=music_worker, daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0', PORT), Handler).serve_forever()
