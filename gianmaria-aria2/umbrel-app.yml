@@ -2,7 +2,11 @@ manifestVersion: 1
 id: gianmaria-aria2
 category: files
 name: aria2
+<<<<<<< HEAD
 version: "2.0.0"
+=======
+version: "1.4.2"
+>>>>>>> parent of 9769dad (update aria2)
 tagline: Download manager con interfaccia minimale
 description: >-
   Un unico elenco di download per tutto: incolla link e carica file, il resto lo smista l'app.
@@ -14,12 +18,18 @@ description: >-
   Link e file .m3u/.m3u8 vengono convertiti in mp4 con ffmpeg (video alla massima risoluzione, audio e sottotitoli italiano/inglese).
 
 
+<<<<<<< HEAD
   Tutti gli altri link, i magnet e i file .torrent sono scaricati da aria2 (HTTP, HTTPS, FTP, BitTorrent, multi-connessione).
 
 
   I file vengono salvati nella cartella Downloads di umbrelOS. Al primo avvio vengono scaricati aria2 e ffmpeg, quindi serve connessione a internet.
 releaseNotes: >-
   Nuova interfaccia con elenco unico (Tutti, In corso, In coda, Completati, Errori). Spotify e Apple Music, .m3u/.m3u8 e tutti gli altri link hanno ciascuno il proprio worker; i file .m3u e .torrent si caricano dal pulsante o trascinandoli.
+=======
+  Incolla link o magnet, oppure carica un file .torrent o una playlist .m3u (convertita in mp4): nessuna configurazione necessaria. Al primo avvio vengono scaricati aria2 e ffmpeg, quindi serve connessione a internet.
+releaseNotes: >-
+  Scheda M3U: tempo stimato di conversione più stabile e preciso.
+>>>>>>> parent of 9769dad (update aria2)
 developer: Gianmaria
 website: https://aria2.github.io
 dependencies: []
