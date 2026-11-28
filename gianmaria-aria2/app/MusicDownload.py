@@ -370,6 +370,12 @@ def log(msg):
         print(msg)
 
 
+def emit(**kw):
+    """Modalità --events: una riga JSON per evento (name, progress, info, path, note, error).
+    È il formato letto da app.py, uguale per tutti i worker."""
+    print(json.dumps(kw, ensure_ascii=False), flush=True)
+
+
 def rate_limited(e):
     m = str(e).lower()
     return "429" in m or "too fast" in m or "too many" in m or "wait" in m
@@ -659,13 +665,18 @@ def main():
     ap.add_argument("-o", "--out", default=".", help="cartella base (default: corrente)")
     ap.add_argument("--cover", action="store_true", help="scarica anche la cover")
     ap.add_argument("--list", action="store_true", help="solo elenco tracce")
+    ap.add_argument("--events", action="store_true", help="output JSON per il gestore web (app.py)")
     args = ap.parse_args()
+    ev = args.events
 
     if "spotify.com" in args.url:
         svc = SpotiDown()
     elif "music.apple.com" in args.url:
         svc = Aplmate()
     else:
+        if ev:
+            emit(error="URL non supportato (solo Spotify e Apple Music).")
+            sys.exit(1)
         sys.exit("URL non supportato (solo Spotify e Apple Music).")
 
     info = None
@@ -686,9 +697,9 @@ def main():
 
     # In un terminale l'elenco si aggiorna sul posto: ✔ scaricata, ✗ fallita
     size = shutil.get_terminal_size((100, 30))
-    live = (sys.stdout.isatty() and not args.list and len(info["tracks"]) + 3 < size.lines)
+    live = (sys.stdout.isatty() and not args.list and not ev and len(info["tracks"]) + 3 < size.lines)
     global QUIET
-    QUIET = live
+    QUIET = live or ev
     marks, errs = {}, []
     ui = {"drawn": 0, "cur": 0, "frame": 0}
     lock = threading.Lock()
@@ -717,8 +728,10 @@ def main():
             draw()
             stop.wait(0.1)
 
+    if ev:
+        emit(name=info["title"])
     for i, t in enumerate(info["tracks"], 1):
-        if not live:
+        if not live and not ev:
             print(label(i, t))
     if args.list:
         return
@@ -744,6 +757,9 @@ def main():
             if live:
                 ui["cur"] = i
                 draw()
+            elif ev:
+                emit(progress=(i - 1) / len(info["tracks"]) * 100,
+                     info=f"traccia {i}/{len(info['tracks'])}: {t['name']}")
             else:
                 print(f"[{i}/{len(info['tracks'])}] {t['name']}")
             try:
@@ -772,11 +788,13 @@ def main():
             except Exception as e:
                 marks[i] = "✗"
                 errs.append(f"errore: {label(i, t)}: {e}")
-                if not live:
+                if not live and not ev:
                     print(f"  errore: {e}")
             if live:
                 ui["cur"] = 0
                 draw()  # aggiorna subito il segno ✔/✗
+            elif ev:
+                emit(progress=i / len(info["tracks"]) * 100)
             else:
                 print(f"{label(i, t)} {marks[i]}")
     finally:
@@ -786,10 +804,28 @@ def main():
             sys.stdout.write("\033[?25h")
             ui["cur"] = 0
             draw(final=True)
+    if ev:
+        n_ok = sum(1 for m in marks.values() if m == "✔")
+        if errs:
+            note = f"{len(errs)} tracce non scaricate: {errs[-1].split(': ', 2)[-1]}"
+            if n_ok:
+                emit(path=str(folder), note=note)
+            else:
+                emit(error=note)
+                sys.exit(1)
+        else:
+            emit(path=str(folder))
+        return
     for e in errs if live else ():
         print(e)
     print(f"Salvato in: {folder}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        if "--events" in sys.argv:
+            emit(error=str(e) or e.__class__.__name__)
+            sys.exit(1)
+        raise

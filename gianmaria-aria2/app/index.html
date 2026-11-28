@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Downloader</title>
+<style>
+:root {
+  --bg: #e8ebee; --surface: #f9fafb; --line: #cfd5db; --ink: #1a2128; --soft: #5b6670;
+  --accent: #2155d4; --accent-ink: #fff; --ok: #1d7a4a; --err: #b3261e; --track: #dde2e7;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14181c; --surface: #1c2227; --line: #2f383f; --ink: #e6eaee; --soft: #93a0ab;
+          --accent: #6b93ff; --accent-ink: #0b1220; --ok: #53c58a; --err: #ff8a80; --track: #2a3238; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 22px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink); border-radius: 6px; padding: 6px 12px; }
+button:hover { border-color: var(--soft); }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.link { border: 0; background: none; padding: 2px 6px; color: var(--accent); }
+button.link.danger { color: var(--err); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+textarea, input { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; width: 100%; }
+textarea { min-height: 84px; resize: vertical; }
+.add { display: flex; flex-direction: column; gap: 8px; margin-bottom: 22px; }
+.add .row { display: flex; align-items: center; gap: 12px; }
+.msg { color: var(--soft); font-size: 14px; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--line); margin-bottom: 4px; flex-wrap: wrap; }
+.tabs { display: flex; gap: 2px; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+  padding: 8px 12px; color: var(--soft); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.tabs span { font-variant-numeric: tabular-nums; margin-left: 4px; opacity: .8; }
+.item { padding: 12px 0; border-bottom: 1px solid var(--line); display: grid;
+  grid-template-columns: 1fr auto; gap: 4px 16px; }
+.name { font-weight: 600; overflow-wrap: anywhere; }
+.kind { font-weight: 400; color: var(--soft); margin-right: 8px; }
+.url { color: var(--soft); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { font-size: 13px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.meta.err { color: var(--err); }
+.meta.ok { color: var(--ok); }
+.track { height: 4px; background: var(--track); border-radius: 2px; overflow: hidden; margin: 4px 0; grid-column: 1 / -1; }
+.fill { height: 100%; background: var(--accent); transition: width .4s; }
+.fill.indet { width: 35% !important; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .fill.indet { animation: none; margin-left: 0; } .fill { transition: none; } }
+.actions { grid-row: 1; grid-column: 2; white-space: nowrap; }
+.empty { padding: 40px 0; text-align: center; color: var(--soft); }
+a.link { color: var(--accent); text-decoration: none; padding: 2px 6px; }
+body.drop textarea { border-color: var(--accent); outline: 2px dashed var(--accent); outline-offset: 2px; }
+#login { max-width: 320px; margin: 18vh auto 0; display: flex; flex-direction: column; gap: 10px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <form id="login" hidden>
+    <h1>Downloader</h1>
+    <input id="u" placeholder="Utente" autocomplete="username" required>
+    <input id="p" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button class="primary">Accedi</button>
+    <div class="msg" id="lmsg"></div>
+  </form>
+
+  <div id="app" hidden>
+    <header>
+      <h1>Downloader</h1>
+      <button id="logout" class="link" hidden>Esci</button>
+    </header>
+
+    <div class="add">
+      <textarea id="urls" placeholder="Incolla uno o più link, uno per riga&#10;Spotify e Apple Music, .m3u/.m3u8, magnet o qualsiasi altro file"></textarea>
+      <div class="row">
+        <button id="add" class="primary">Aggiungi</button>
+        <button id="pick">Carica file…</button>
+        <input type="file" id="file" accept=".m3u,.m3u8,.torrent" multiple hidden>
+        <span class="msg" id="amsg"></span>
+      </div>
+    </div>
+
+    <div class="bar">
+      <div class="tabs" role="tablist" id="tabs"></div>
+      <button id="clear" class="link danger">Svuota storico finito</button>
+    </div>
+    <div id="list"></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const KIND = { music: "Musica", m3u: "Video", m3u8: "Video", aria: "File" };
+const TABS = [["", "Tutti"], ["running", "In corso"], ["queued", "In coda"],
+              ["complete", "Completati"], ["error", "Errori"]];
+const STATUS = { queued: "In coda", running: "In corso", complete: "Completato",
+                 error: "Errore", cancelled: "Annullato" };
+let filter = "", items = [], timer;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("401"); }
+  return r.json();
+}
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function showLogin() { clearInterval(timer); $("app").hidden = true; $("login").hidden = false; }
+async function showApp(required) {
+  $("login").hidden = true; $("app").hidden = false; $("logout").hidden = !required;
+  load(); clearInterval(timer); timer = setInterval(load, 2000);
+}
+
+function renderTabs() {
+  $("tabs").innerHTML = TABS.map(([k, label]) => {
+    const n = k ? items.filter(i => i.status === k).length : items.length;
+    return `<button role="tab" data-f="${k}" aria-selected="${k === filter}">${label}<span>${n}</span></button>`;
+  }).join("");
+}
+
+function render() {
+  renderTabs();
+  const rows = items.filter(i => !filter || i.status === filter);
+  if (!rows.length) { $("list").innerHTML = `<div class="empty">Nessun download qui. Incolla un link sopra per iniziare.</div>`; return; }
+  $("list").innerHTML = rows.map(i => {
+    const live = i.status === "running";
+    const indet = live && !i.progress;
+    const metaCls = i.status === "error" ? "err" : i.status === "complete" ? "ok" : "";
+    const detail = i.status === "error" ? i.error
+      : [STATUS[i.status], i.info, i.status === "complete" ? i.error : ""].filter(Boolean).join(" - ");
+    const acts = live || i.status === "queued"
+      ? `<button class="link danger" data-a="cancel" data-id="${i.id}">Annulla</button>`
+      : `${i.file ? `<a class="link" href="/files/${i.file.split("/").map(encodeURIComponent).join("/")}" title="Scarica sul computer">⬇</a>` : ""}
+         <button class="link" data-a="retry" data-id="${i.id}">Riprova</button>
+         <button class="link danger" data-a="remove" data-id="${i.id}">Rimuovi</button>`;
+    return `<div class="item">
+      <div><div class="name"><span class="kind">${KIND[i.kind]}</span>${esc(i.name || i.url)}</div>
+      <div class="url" title="${esc(i.url)}">${esc(i.url)}</div></div>
+      <div class="actions">${acts}</div>
+      ${live || i.status === "queued" ? `<div class="track"><div class="fill ${indet ? "indet" : ""}" style="width:${i.progress || 0}%"></div></div>` : ""}
+      <div class="meta ${metaCls}" style="grid-column:1/-1">${esc(detail)}${i.path && i.status === "complete" ? `<br>${esc(i.path)}` : ""}</div>
+    </div>`;
+  }).join("");
+}
+
+async function load() {
+  try { items = (await api("/api/downloads")).items; render(); } catch (e) {}
+}
+
+$("tabs").onclick = e => { const b = e.target.closest("button"); if (b) { filter = b.dataset.f; render(); } };
+$("list").onclick = async e => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  await api(`/api/${b.dataset.a}/${b.dataset.id}`, {}); load();
+};
+$("add").onclick = async () => {
+  const text = $("urls").value.trim(); if (!text) return;
+  const r = await api("/api/add", { urls: text });
+  $("urls").value = r.rejected.length ? r.rejected.join("\n") : "";
+  $("amsg").textContent = `${r.added} aggiunti` + (r.rejected.length ? `, ${r.rejected.length} non validi (rimasti nel campo)` : "");
+  load();
+};
+async function sendFiles(files) {
+  let ok = 0, bad = [];
+  for (const f of files) {
+    if (!/\.(m3u8?|torrent)$/i.test(f.name)) { bad.push(f.name); continue; }
+    const data = await new Promise(res => { const r = new FileReader();
+      r.onload = () => res(String(r.result).split(",")[1] || ""); r.readAsDataURL(f); });
+    const r = await api("/api/upload", { name: f.name, data });
+    if (r.ok) ok++; else bad.push(`${f.name} (${r.error || "errore"})`);
+  }
+  $("amsg").textContent = `${ok} file aggiunti` + (bad.length ? `, non validi: ${bad.join(", ")}` : "");
+  load();
+}
+$("pick").onclick = () => $("file").click();
+$("file").onchange = e => { sendFiles([...e.target.files]); e.target.value = ""; };
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("drop"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("drop"); });
+addEventListener("drop", e => { e.preventDefault(); document.body.classList.remove("drop");
+  if (e.dataTransfer.files.length) sendFiles([...e.dataTransfer.files]); });
+$("clear").onclick = async () => {
+  if (confirm("Rimuovere dallo storico completati, errori e annullati? I file scaricati restano sul disco.")) { await api("/api/clear", {}); load(); }
+};
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  const r = await api("/api/login", { user: $("u").value, password: $("p").value });
+  if (r.ok) showApp(true); else $("lmsg").textContent = r.error || "Accesso non riuscito";
+};
+$("logout").onclick = async () => { await api("/api/logout", {}); showLogin(); };
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister()));
+(async () => { const a = await api("/api/auth"); a.ok ? showApp(a.required) : showLogin(); })();
+</script>
+</body>
+</html>
