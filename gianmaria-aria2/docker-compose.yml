@@ -57,6 +57,9 @@ services:
 =======
   m3u:
     # Converte playlist .m3u (HLS) in mp4 con ffmpeg; i file finiscono in Downloads
+<<<<<<< HEAD
+>>>>>>> parent of 9769dad (update aria2)
+=======
 >>>>>>> parent of 9769dad (update aria2)
     image: alpine:3.20
     restart: on-failure
@@ -80,6 +83,9 @@ services:
 =======
       OUT_DIR: /downloads
       MAX_JOBS: "3"
+<<<<<<< HEAD
+>>>>>>> parent of 9769dad (update aria2)
+=======
 >>>>>>> parent of 9769dad (update aria2)
     volumes:
       - ${APP_DATA_DIR}/app:/app:ro
@@ -133,4 +139,7 @@ services:
         exec nginx -g "daemon off;"
     volumes:
       - ${APP_DATA_DIR}/webui:/usr/share/nginx/html
+<<<<<<< HEAD
+>>>>>>> parent of 9769dad (update aria2)
+=======
 >>>>>>> parent of 9769dad (update aria2)
