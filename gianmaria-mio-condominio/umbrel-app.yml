@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-mio-condominio
 category: finance
 name: Condominio Notify
-version: "1.3.0"
+version: "1.3.1"
 tagline: Rate condominio da Danea con notifiche Telegram
 description: >-
   Importa periodicamente le rate da Danea MioCondominio in un database SQLite,
@@ -14,6 +14,7 @@ website: https://github.com/GianmariaPrevitera/Umbrel_Store
 dependencies: []
 repo: https://github.com/GianmariaPrevitera/Umbrel_Store
 support: https://github.com/GianmariaPrevitera/Umbrel_Store/issues
+icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-mio-condominio/icon.svg
 port: 3947
 gallery: []
 path: ""
@@ -21,4 +22,4 @@ defaultUsername: ""
 defaultPassword: ""
 submitter: Gianmaria Previtera
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store
-releaseNotes: App rinominata in gianmaria-mio-condominio.
+releaseNotes: Nuova icona.
