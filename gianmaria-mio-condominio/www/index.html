@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Condominio Notify</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0/dist/css/tabler.min.css">
+<style>
+  dialog{border:0;border-radius:8px;padding:0;max-width:440px;width:92%}
+  dialog::backdrop{background:rgba(0,0,0,.5)}
+  tr.paid td{opacity:.6}
+</style>
+</head>
+<body>
+<div class="page"><div class="page-wrapper"><div class="container-xl py-4">
+
+  <div class="d-flex flex-wrap align-items-center justify-content-between mb-3 gap-2">
+    <div>
+      <h2 class="mb-0">📑 Situazione rate</h2>
+      <div class="text-secondary small" id="lastSync"></div>
+    </div>
+    <div class="btn-list">
+      <button class="btn" id="btnSync">↻ Sincronizza ora</button>
+      <button class="btn btn-primary" id="btnCfg">⚙ Impostazioni</button>
+    </div>
+  </div>
+
+  <div id="okBox"></div>
+  <div id="alertBox"></div>
+
+  <div class="row row-cards mb-3">
+    <div class="col-6 col-md-3"><div class="card card-sm"><div class="card-body">
+      <div class="text-secondary">Da pagare</div><div class="h2 mb-0" id="sTot">–</div></div></div></div>
+    <div class="col-6 col-md-3"><div class="card card-sm"><div class="card-body">
+      <div class="text-secondary">Scadute</div><div class="h2 mb-0 text-danger" id="sScad">–</div></div></div></div>
+    <div class="col-6 col-md-3"><div class="card card-sm"><div class="card-body">
+      <div class="text-secondary">In scadenza</div><div class="h2 mb-0 text-warning" id="sInScad">–</div></div></div></div>
+    <div class="col-6 col-md-3"><div class="card card-sm"><div class="card-body">
+      <div class="text-secondary">Pagate</div><div class="h2 mb-0 text-success" id="sPag">–</div></div></div></div>
+  </div>
+
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <div class="btn-group" id="filters">
+      <button class="btn active" data-f="unpaid">Da pagare</button>
+      <button class="btn" data-f="scaduta">Scadute</button>
+      <button class="btn" data-f="inscad">In scadenza</button>
+      <button class="btn" data-f="paid">Pagate</button>
+      <button class="btn" data-f="all">Tutte</button>
+    </div>
+    <input type="search" id="q" class="form-control w-auto" placeholder="Cerca…">
+  </div>
+
+  <div id="list"></div>
+
+</div></div></div>
+
+<dialog id="dlg">
+  <div class="card"><div class="card-header"><h3 class="card-title">Impostazioni</h3></div>
+  <div class="card-body">
+    <div id="cfgErr" class="alert alert-danger d-none"></div>
+    <div class="mb-3"><label class="form-label">ID database Danea</label><input class="form-control" id="c_db"></div>
+    <div class="mb-3"><label class="form-label">Username Danea</label><input class="form-control" id="c_user" autocomplete="off"></div>
+    <div class="mb-3"><label class="form-label">Password Danea</label><input type="password" class="form-control" id="c_pass" autocomplete="new-password"></div>
+    <div class="mb-3"><label class="form-label">Token bot Telegram</label><input type="password" class="form-control" id="c_bot" autocomplete="new-password"></div>
+    <div class="mb-3"><label class="form-label">Chat ID Telegram</label><input class="form-control" id="c_chat"></div>
+    <div class="mb-3"><label class="form-label">URL di questa app (link del pulsante Telegram)</label><input class="form-control" id="c_base" placeholder="http://umbrel.local:3947"></div>
+    <div class="text-secondary small">Password e token lasciati vuoti restano invariati. Le credenziali Danea vengono verificate prima del salvataggio.</div>
+  </div>
+  <div class="card-footer text-end">
+    <button class="btn" id="cfgCancel">Annulla</button>
+    <button class="btn btn-primary" id="cfgSave">Salva</button>
+  </div></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+let ROWS = [], FILTER = 'unpaid';
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const eur = n => '€' + Number(n).toLocaleString('it-IT', {minimumFractionDigits:2, maximumFractionDigits:2});
+const dt  = s => s ? s.slice(0,10).split('-').reverse().join('/') : '';
+const isPaid = r => r.stato === 'PAGATA' || /^\d{4}-\d{2}-\d{2}$/.test(r.stato || '');
+const isManual = r => /^\d{4}-\d{2}-\d{2}$/.test(r.stato || '');
+
+function badge(r) {
+  if (r.stato === 'PAGATA') return '<span class="badge bg-success-lt">Pagata</span>';
+  if (isManual(r))          return `<span class="badge bg-success-lt">Pagata il ${dt(r.stato)}</span>`;
+  if (r.stato === 'SCADUTA')      return '<span class="badge bg-danger-lt">Scaduta</span>';
+  if (r.stato === 'IN SCADENZA')  return '<span class="badge bg-warning-lt">In scadenza</span>';
+  return '<span class="badge bg-secondary-lt">Da pagare</span>';
+}
+
+function match(r) {
+  switch (FILTER) {
+    case 'unpaid':  return !isPaid(r);
+    case 'scaduta': return r.stato === 'SCADUTA';
+    case 'inscad':  return r.stato === 'IN SCADENZA';
+    case 'paid':    return isPaid(r);
+    default:        return true;
+  }
+}
+
+function render() {
+  const unpaid = ROWS.filter(r => !isPaid(r));
+  $('sTot').textContent    = eur(unpaid.reduce((a, r) => a + Number(r.dovuto), 0));
+  $('sScad').textContent   = ROWS.filter(r => r.stato === 'SCADUTA').length;
+  $('sInScad').textContent = ROWS.filter(r => r.stato === 'IN SCADENZA').length;
+  $('sPag').textContent    = ROWS.filter(isPaid).length;
+
+  const q = $('q').value.trim().toLowerCase();
+  const rows = ROWS.filter(r => r.dovuto != 0 && match(r) &&
+    (!q || (r.descrizione + ' ' + r.tipo).toLowerCase().includes(q)));
+
+  if (!rows.length) { $('list').innerHTML = '<div class="text-secondary text-center py-5">Nessuna voce.</div>'; return; }
+
+  const groups = {};
+  rows.forEach(r => (groups[r.tipo] ||= []).push(r));
+
+  $('list').innerHTML = Object.entries(groups).map(([tipo, rs]) => `
+    <div class="card mb-3">
+      <div class="card-header"><h3 class="card-title">${esc(tipo)}</h3></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>Scadenza</th><th>Descrizione</th><th class="text-end">Dovuto</th><th>Stato</th><th></th></tr></thead>
+          <tbody>${rs.map(r => `
+            <tr class="${isPaid(r) ? 'paid' : ''}">
+              <td class="text-nowrap">${dt(r.data)}</td>
+              <td>${esc(r.descrizione)}</td>
+              <td class="text-end text-nowrap">${eur(r.dovuto)}</td>
+              <td>${badge(r)}</td>
+              <td class="text-end">${
+                !isPaid(r) ? `<button class="btn btn-sm btn-success" onclick="act('update',${r.id})">Pagata</button>`
+                : isManual(r) ? `<button class="btn btn-sm" onclick="act('undo',${r.id})">Annulla</button>` : ''
+              }</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`).join('');
+}
+
+async function post(data) {
+  const r = await fetch('api.php', {method:'POST', body:new URLSearchParams(data)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Errore');
+  return j;
+}
+
+async function act(action, id) { await post({action, id}); load(); }
+
+async function load() {
+  const j = await (await fetch('api.php')).json();
+  ROWS = j.rows || [];
+  $('lastSync').textContent = j.last_sync
+    ? 'Ultima sincronizzazione: ' + new Date(j.last_sync).toLocaleString('it-IT') : 'Nessuna sincronizzazione ancora';
+  $('alertBox').innerHTML = j.configured ? '' :
+    '<div class="alert alert-warning">Credenziali non configurate: apri <b>Impostazioni</b> per iniziare.</div>';
+  render();
+}
+
+$('filters').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  FILTER = b.dataset.f;
+  document.querySelectorAll('#filters .btn').forEach(x => x.classList.toggle('active', x === b));
+  render();
+});
+$('q').addEventListener('input', render);
+
+$('btnSync').onclick = async () => {
+  $('btnSync').disabled = true;
+  await post({action:'sync'});
+  setTimeout(() => { load(); $('btnSync').disabled = false; }, 8000);
+};
+
+$('btnCfg').onclick = async () => {
+  const c = await (await fetch('api.php?action=config')).json();
+  $('c_db').value = c.db_id; $('c_user').value = c.username; $('c_chat').value = c.chat_id; $('c_base').value = c.base_url;
+  $('c_pass').value = ''; $('c_bot').value = '';
+  $('c_pass').placeholder = c.password_set ? '•••••• (invariata)' : '';
+  $('c_bot').placeholder  = c.bot_token_set ? '•••••• (invariato)' : '';
+  $('cfgErr').classList.add('d-none');
+  $('dlg').showModal();
+};
+$('cfgCancel').onclick = () => $('dlg').close();
+$('cfgSave').onclick = async () => {
+  $('cfgSave').disabled = true;
+  try {
+    await post({action:'config', db_id:$('c_db').value, username:$('c_user').value,
+                password:$('c_pass').value, bot_token:$('c_bot').value, chat_id:$('c_chat').value, base_url:$('c_base').value});
+    $('dlg').close();
+    setTimeout(load, 8000);
+    load();
+  } catch (e) {
+    $('cfgErr').textContent = e.message; $('cfgErr').classList.remove('d-none');
+  }
+  $('cfgSave').disabled = false;
+};
+
+(async () => {
+  const p = new URLSearchParams(location.search).get('pagata');
+  if (p && /^\d+$/.test(p)) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      await post({action:'update', id:p});
+      $('okBox').innerHTML = '<div class="alert alert-success">✅ Rata segnata come pagata.</div>';
+    } catch (e) {
+      $('okBox').innerHTML = '<div class="alert alert-danger">Errore: ' + esc(e.message) + '</div>';
+    }
+  }
+  load();
+})();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
