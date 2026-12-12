@@ -40,15 +40,8 @@
       <div class="text-secondary">Pagate</div><div class="h2 mb-0 text-success" id="sPag">–</div></div></div></div>
   </div>
 
-  <div class="d-flex flex-wrap gap-2 mb-3">
-    <div class="btn-group" id="filters">
-      <button class="btn active" data-f="unpaid">Da pagare</button>
-      <button class="btn" data-f="scaduta">Scadute</button>
-      <button class="btn" data-f="inscad">In scadenza</button>
-      <button class="btn" data-f="paid">Pagate</button>
-      <button class="btn" data-f="all">Tutte</button>
-    </div>
-    <input type="search" id="q" class="form-control w-auto" placeholder="Cerca…">
+  <div class="mb-3">
+    <select id="fy" class="form-select w-auto"></select>
   </div>
 
   <div id="list"></div>
@@ -75,7 +68,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let ROWS = [], FILTER = 'unpaid';
+let ROWS = [], FY = null;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const eur = n => '€' + Number(n).toLocaleString('it-IT', {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -91,26 +84,29 @@ function badge(r) {
   return '<span class="badge bg-secondary-lt">Da pagare</span>';
 }
 
-function match(r) {
-  switch (FILTER) {
-    case 'unpaid':  return !isPaid(r);
-    case 'scaduta': return r.stato === 'SCADUTA';
-    case 'inscad':  return r.stato === 'IN SCADENZA';
-    case 'paid':    return isPaid(r);
-    default:        return true;
-  }
+// anno fiscale: 01.10 - 30.09, identificato dall'anno di chiusura
+const fyOf = r => { const y = +r.data.slice(0, 4), m = +r.data.slice(5, 7); return m >= 10 ? y + 1 : y; };
+const fyLabel = y => `01.10.${y - 1} - 30.09.${y} - sono le spese del ${y}`;
+const currentFY = () => { const d = new Date(); return d.getMonth() >= 9 ? d.getFullYear() + 1 : d.getFullYear(); };
+
+function buildSelect() {
+  const years = [...new Set(ROWS.filter(r => r.dovuto != 0 && r.data).map(fyOf))];
+  if (!years.includes(currentFY())) years.push(currentFY());
+  years.sort((a, b) => b - a);
+  if (FY === null || !years.includes(FY)) FY = currentFY();
+  $('fy').innerHTML = years.map(y =>
+    `<option value="${y}"${y === FY ? ' selected' : ''}>${fyLabel(y)}</option>`).join('');
 }
 
 function render() {
-  const unpaid = ROWS.filter(r => !isPaid(r));
-  $('sTot').textContent    = eur(unpaid.reduce((a, r) => a + Number(r.dovuto), 0));
-  $('sScad').textContent   = ROWS.filter(r => r.stato === 'SCADUTA').length;
-  $('sInScad').textContent = ROWS.filter(r => r.stato === 'IN SCADENZA').length;
-  $('sPag').textContent    = ROWS.filter(isPaid).length;
+  buildSelect();
+  const rows = ROWS.filter(r => r.dovuto != 0 && r.data && fyOf(r) === FY);
 
-  const q = $('q').value.trim().toLowerCase();
-  const rows = ROWS.filter(r => r.dovuto != 0 && match(r) &&
-    (!q || (r.descrizione + ' ' + r.tipo).toLowerCase().includes(q)));
+  const unpaid = rows.filter(r => !isPaid(r));
+  $('sTot').textContent    = eur(unpaid.reduce((a, r) => a + Number(r.dovuto), 0));
+  $('sScad').textContent   = rows.filter(r => r.stato === 'SCADUTA').length;
+  $('sInScad').textContent = rows.filter(r => r.stato === 'IN SCADENZA').length;
+  $('sPag').textContent    = rows.filter(isPaid).length;
 
   if (!rows.length) { $('list').innerHTML = '<div class="text-secondary text-center py-5">Nessuna voce.</div>'; return; }
 
@@ -159,13 +155,7 @@ async function load() {
   render();
 }
 
-$('filters').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  FILTER = b.dataset.f;
-  document.querySelectorAll('#filters .btn').forEach(x => x.classList.toggle('active', x === b));
-  render();
-});
-$('q').addEventListener('input', render);
+$('fy').addEventListener('change', e => { FY = +e.target.value; render(); });
 
 $('btnSync').onclick = async () => {
   $('btnSync').disabled = true;

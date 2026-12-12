@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-mio-condominio
 category: finance
 name: Condominio Notify
-version: "1.3.2"
+version: "1.3.3"
 tagline: Rate condominio da Danea con notifiche Telegram
 description: >-
   Importa ogni giorno le rate da Danea MioCondominio in un database SQLite,
@@ -22,4 +22,4 @@ defaultUsername: ""
 defaultPassword: ""
 submitter: Gianmaria Previtera
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store
-releaseNotes: Controllo una volta al giorno (08:00) invece che ogni 15 minuti.
+releaseNotes: Selettore anno fiscale (01.10 - 30.09) al posto di filtri e ricerca.
