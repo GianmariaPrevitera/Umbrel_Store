@@ -84,16 +84,17 @@ function badge(r) {
   return '<span class="badge bg-secondary-lt">Da pagare</span>';
 }
 
-// anno fiscale: 01.10 - 30.09, identificato dall'anno di chiusura
-const fyOf = r => { const y = +r.data.slice(0, 4), m = +r.data.slice(5, 7); return m >= 10 ? y + 1 : y; };
-const fyLabel = y => `01.10.${y - 1} - 30.09.${y} - sono le spese del ${y}`;
-const currentFY = () => { const d = new Date(); return d.getMonth() >= 9 ? d.getFullYear() + 1 : d.getFullYear(); };
+// anno fiscale: dal 01.10 dell'anno selezionato al 30.09 dell'anno successivo
+const fyOf = r => { const y = +r.data.slice(0, 4), m = +r.data.slice(5, 7); return m >= 10 ? y : y - 1; };
+const fyLabel = y => `${y} (01.10.${y} - 30.09.${y + 1})`;
+const currentFY = () => { const d = new Date(); return d.getMonth() >= 9 ? d.getFullYear() : d.getFullYear() - 1; };
 
 function buildSelect() {
-  const years = [...new Set(ROWS.filter(r => r.dovuto != 0 && r.data).map(fyOf))];
-  if (!years.includes(currentFY())) years.push(currentFY());
-  years.sort((a, b) => b - a);
-  if (FY === null || !years.includes(FY)) FY = currentFY();
+  const cur = currentFY();
+  // anno corrente + anni precedenti presenti nei dati (niente anni futuri)
+  const years = [...new Set(ROWS.filter(r => r.dovuto != 0 && r.data).map(fyOf).concat(cur))]
+    .filter(y => y <= cur).sort((a, b) => b - a);
+  if (FY === null || !years.includes(FY)) FY = cur;
   $('fy').innerHTML = years.map(y =>
     `<option value="${y}"${y === FY ? ' selected' : ''}>${fyLabel(y)}</option>`).join('');
 }
