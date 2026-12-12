@@ -5,7 +5,7 @@ mkdir -p /data && chmod 777 /data
 while true; do
   rm -f /data/sync.now
   bash /scripts/danea_notify.sh || echo "$(date) sync fallita"
-  # attende 15 minuti, oppure esce subito se la pagina web richiede "Sincronizza ora"
-  i=0
-  while [ $i -lt 180 ] && [ ! -f /data/sync.now ]; do sleep 5; i=$((i+1)); done
+  # prossimo controllo: domani alle 08:00 (ora di Roma), oppure subito con "Sincronizza ora"
+  target=$(date -d "tomorrow 08:00" +%s)
+  while [ "$(date +%s)" -lt "$target" ] && [ ! -f /data/sync.now ]; do sleep 30; done
 done
