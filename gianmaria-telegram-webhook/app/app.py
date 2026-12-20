@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Webhook Telegram "pappagallo" per umbrelOS (solo libreria standard)."""
 import importlib.util
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WWW_DIR = os.environ.get("WWW_DIR", "/www")
@@ -143,40 +145,72 @@ def installed_plugins():
     return out
 
 
+_catalog_cache = {}  # sha dello zip -> manifest (evita di riscaricare gli zip a ogni apertura)
+
+
+def zip_files(name, raw):
+    """File di un plugin letti in memoria da uno zip.
+    Accetta la cartella <name>/ dentro lo zip oppure i file direttamente nella radice."""
+    zf = zipfile.ZipFile(io.BytesIO(raw))
+    entries = {}
+    for info in zf.infolist():
+        n = info.filename
+        if info.is_dir():
+            continue
+        if n.startswith("/") or "\\" in n or ".." in n.split("/"):
+            raise ValueError("percorso non valido nello zip")
+        entries[n] = info
+    prefix = "" if "plugin.json" in entries else name + "/"
+    out = {}
+    for n, info in entries.items():
+        if not n.startswith(prefix):
+            continue
+        rest = n[len(prefix):]
+        if "/" in rest or rest.startswith("."):
+            continue
+        if not FILE_RE.fullmatch(rest):
+            raise ValueError("file non valido: " + rest)
+        with zf.open(info) as fh:
+            data = fh.read(300_001)
+        if len(data) > 300_000:
+            raise ValueError("file troppo grande: " + rest)
+        out[rest] = data
+    if len(out) > 20 or {"plugin.json", "plugin.py"} - out.keys():
+        raise ValueError("lo zip deve contenere plugin.json e plugin.py (max 20 file)")
+    return out
+
+
 def remote_catalog():
     url = f"https://api.github.com/repos/{REPO}/contents/{PLUGINS_REPO_DIR}?ref={BRANCH}"
-    items = json.loads(http_get(url))
     out = []
-    for it in items:
-        name = it.get("name", "")
-        if it.get("type") != "dir" or not NAME_RE.fullmatch(name):
+    for it in json.loads(http_get(url)):
+        fname = it.get("name", "")
+        name = fname[:-4]
+        if it.get("type") != "file" or not fname.endswith(".zip") or not NAME_RE.fullmatch(name):
             continue
+        sha, dl = it.get("sha"), it.get("download_url") or ""
         try:
-            raw = http_get(f"{RAW_PREFIX}{REPO}/{BRANCH}/{PLUGINS_REPO_DIR}/{name}/plugin.json")
-            out.append(parse_manifest(name, raw))
+            if sha not in _catalog_cache:
+                if not dl.startswith(RAW_PREFIX):
+                    continue
+                _catalog_cache[sha] = parse_manifest(name, zip_files(name, http_get(dl))["plugin.json"])
+            out.append(dict(_catalog_cache[sha]))
         except Exception:
             continue
     return out
 
 
 def install_plugin(name):
-    url = f"https://api.github.com/repos/{REPO}/contents/{PLUGINS_REPO_DIR}/{name}?ref={BRANCH}"
-    files = [f for f in json.loads(http_get(url)) if f.get("type") == "file"]
-    if len(files) > 20 or {"plugin.json", "plugin.py"} - {f.get("name") for f in files}:
-        raise ValueError("il plugin deve contenere plugin.json e plugin.py (max 20 file)")
+    files = zip_files(name, http_get(f"{RAW_PREFIX}{REPO}/{BRANCH}/{PLUGINS_REPO_DIR}/{name}.zip"))
+    parse_manifest(name, files["plugin.json"])
     os.makedirs(PLUGINS_DIR, exist_ok=True)
     tmp = os.path.join(PLUGINS_DIR, "." + name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
     try:
-        for f in files:
-            fname, dl = f.get("name", ""), f.get("download_url") or ""
-            if not FILE_RE.fullmatch(fname) or not dl.startswith(RAW_PREFIX):
-                raise ValueError("file non valido: " + fname)
+        for fname, data in files.items():
             with open(os.path.join(tmp, fname), "wb") as fh:
-                fh.write(http_get(dl))
-        with open(os.path.join(tmp, "plugin.json"), "rb") as fh:
-            parse_manifest(name, fh.read())
+                fh.write(data)
         dest = os.path.join(PLUGINS_DIR, name)
         shutil.rmtree(dest, ignore_errors=True)
         os.replace(tmp, dest)
