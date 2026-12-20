@@ -42,9 +42,38 @@
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/api/status</code></td><td>Login umbrelOS</td><td>Stato della registrazione (bot, indirizzo, aggiornamenti in coda, ultimo errore di Telegram) in JSON.</td></tr>
             <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/setup</code></td><td>Login umbrelOS</td><td>Verifica il token, registra su Telegram il webhook <code>&lt;dominio&gt;/webhook/telegram</code> e salva la configurazione. Corpo JSON: <code>token</code>, <code>public_url</code> (solo dominio).</td></tr>
             <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/delete</code></td><td>Login umbrelOS</td><td>Rimuove il webhook da Telegram e cancella la configurazione salvata.</td></tr>
-            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/telegram</code> (dal dominio: <code>/webhook/telegram</code>)</td><td>Pubblico (con segreto)</td><td>Riceve gli aggiornamenti da Telegram, verifica l'intestazione segreta <code>X-Telegram-Bot-Api-Secret-Token</code> e ripete il messaggio a chi lo ha inviato (pappagallo). Risponde 403 se il segreto non corrisponde.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/telegram</code> (dal dominio: <code>/webhook/telegram</code>)</td><td>Pubblico (con segreto)</td><td>Riceve gli aggiornamenti da Telegram, verifica l'intestazione segreta <code>X-Telegram-Bot-Api-Secret-Token</code> e se il messaggio inizia con <code>/comando</code> esegue il plugin abilitato corrispondente, altrimenti lo ripete a chi lo ha inviato (pappagallo). Risponde 403 se il segreto non corrisponde.</td></tr>
+            <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/api/plugins</code></td><td>Login umbrelOS</td><td>Elenco dei plugin installati con stato abilitato/disabilitato.</td></tr>
+            <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/api/plugins/available</code></td><td>Login umbrelOS</td><td>Elenco dei plugin disponibili nella cartella <code>plugins/</code> del repository GitHub dell'app.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/plugins/install</code></td><td>Login umbrelOS</td><td>Scarica (o aggiorna) un plugin dal repository. Corpo JSON: <code>name</code>. Resta disabilitato finché non lo abiliti.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/plugins/toggle</code></td><td>Login umbrelOS</td><td>Abilita o disabilita un plugin. Corpo JSON: <code>name</code>, <code>enabled</code>.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/plugins/delete</code></td><td>Login umbrelOS</td><td>Elimina un plugin e i suoi dati. Corpo JSON: <code>name</code>.</td></tr>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/healthz</code></td><td>Login umbrelOS</td><td>Risponde <code>ok</code> se l'app è in esecuzione.</td></tr>
           </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><h3 class="card-title">Plugin installati</h3></div>
+      <div class="card-body border-bottom text-secondary">Scrivendo al bot <code>/comando</code> viene eseguito il plugin abilitato corrispondente; gli altri messaggi vengono ripetuti (pappagallo). I plugin nuovi si installano disabilitati.</div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>Plugin</th><th>Comando</th><th>Versione</th><th>Abilitato</th><th></th></tr></thead>
+          <tbody id="installed"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header">
+        <h3 class="card-title">Disponibili nel repository</h3>
+        <div class="card-actions"><button id="reload" class="btn btn-sm">Aggiorna elenco</button></div>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>Plugin</th><th>Comando</th><th>Versione</th><th></th></tr></thead>
+          <tbody id="available"></tbody>
         </table>
       </div>
     </div>
@@ -93,6 +122,57 @@ $('del').onclick = async () => {
   await post('api/delete'); $('msg').innerHTML = ''; refresh();
 };
 refresh();
+
+// ---------- plugin ----------
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const nameCell = p => { const td = el('td'); td.appendChild(el('div', 'fw-bold', p.name)); td.appendChild(el('div', 'text-secondary small', p.description)); return td; };
+const btn = (label, cls, fn) => { const b = el('button', 'btn btn-sm ' + cls, label); b.onclick = async () => { b.disabled = true; await fn(); b.disabled = false; }; return b; };
+const report = r => { if (r.ok) $('msg').innerHTML = ''; else alertBox(r.error || 'Errore', 'danger'); return r.ok; };
+
+async function loadInstalled() {
+  const {plugins} = await (await fetch('api/plugins')).json();
+  const tb = $('installed'); tb.innerHTML = '';
+  if (!plugins.length) { const tr = el('tr'); const td = el('td', 'text-secondary', 'Nessun plugin installato.'); td.colSpan = 5; tr.appendChild(td); tb.appendChild(tr); }
+  plugins.forEach(p => {
+    const tr = el('tr'); tr.appendChild(nameCell(p));
+    const c = el('td'); c.appendChild(el('code', null, '/' + p.command)); tr.appendChild(c);
+    tr.appendChild(el('td', null, p.version));
+    const sw = el('td'); const lab = el('label', 'form-check form-switch m-0');
+    const inp = el('input', 'form-check-input'); inp.type = 'checkbox'; inp.checked = p.enabled;
+    inp.onchange = async () => { report(await post('api/plugins/toggle', {name: p.name, enabled: inp.checked})); loadInstalled(); };
+    lab.appendChild(inp); sw.appendChild(lab); tr.appendChild(sw);
+    const act = el('td', 'text-end');
+    act.appendChild(btn('Elimina', 'btn-outline-danger', async () => {
+      if (!confirm('Eliminare il plugin ' + p.name + '?')) return;
+      report(await post('api/plugins/delete', {name: p.name})); await loadInstalled(); loadAvailable();
+    }));
+    tr.appendChild(act); tb.appendChild(tr);
+  });
+}
+
+async function loadAvailable() {
+  const tb = $('available'); tb.innerHTML = '';
+  const row = (txt) => { const tr = el('tr'); const td = el('td', 'text-secondary', txt); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); };
+  row('Caricamento…');
+  let r;
+  try { r = await (await fetch('api/plugins/available')).json(); } catch (e) { r = {ok: false, error: String(e)}; }
+  tb.innerHTML = '';
+  if (!r.ok) return row(r.error || 'Errore');
+  if (!r.available.length) return row('Nessun plugin nel repository.');
+  r.available.forEach(p => {
+    const tr = el('tr'); tr.appendChild(nameCell(p));
+    const c = el('td'); c.appendChild(el('code', null, '/' + p.command)); tr.appendChild(c);
+    tr.appendChild(el('td', null, p.version));
+    const act = el('td', 'text-end');
+    if (p.installed && !p.update) act.appendChild(el('span', 'text-secondary', 'Installato'));
+    else act.appendChild(btn(p.update ? 'Aggiorna' : 'Installa', 'btn-primary', async () => {
+      report(await post('api/plugins/install', {name: p.name})); await loadInstalled(); loadAvailable();
+    }));
+    tr.appendChild(act); tb.appendChild(tr);
+  });
+}
+$('reload').onclick = loadAvailable;
+loadInstalled(); loadAvailable();
 </script>
 </body>
 </html>

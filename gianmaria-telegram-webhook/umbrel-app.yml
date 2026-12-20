@@ -4,7 +4,7 @@ name: Telegram Webhook
 tagline: Webhook per il tuo bot Telegram, con elenco degli endpoint
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-telegram-webhook/icon.svg
 category: networking
-version: "1.0.6"
+version: "1.1.0"
 port: 4002
 description: >-
   Riceve gli aggiornamenti del tuo bot Telegram tramite webhook e, per ora, ripete
@@ -14,6 +14,10 @@ description: >-
   Al primo avvio, se nessun webhook è registrato, compare un modulo: inserisci il token del bot
   (da @BotFather) e l'indirizzo pubblico HTTPS dell'app (tunnel). Poi la pagina dell'app mostra
   gli endpoint disponibili e cosa fanno.
+
+
+  I comandi /nome inviati al bot eseguono plugin scaricati dal repository (cartella plugins/),
+  che puoi abilitare, disabilitare ed eliminare dalla pagina dell'app.
 developer: Gianmaria Previtera
 website: https://github.com/GianmariaPrevitera/Umbrel_Store
 submitter: Gianmaria Previtera
@@ -22,7 +26,7 @@ repo: https://github.com/GianmariaPrevitera/Umbrel_Store
 support: https://github.com/GianmariaPrevitera/Umbrel_Store/issues
 gallery: []
 releaseNotes: >-
-  Webhook su /webhook/telegram, compatibile con nginx che rimuove il prefisso /webhook/.
+  Plugin: comandi /nome del bot gestiti da plugin scaricabili dal repository, abilitabili, disabilitabili ed eliminabili dalla pagina dell'app.
 dependencies: []
 path: ""
 defaultUsername: ""

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Webhook Telegram "pappagallo" per umbrelOS (solo libreria standard)."""
+import importlib.util
 import json
 import os
 import re
+import shutil
 import secrets
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +21,18 @@ CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 PUBLIC_PREFIX = "/webhook"
 HOOK_PATH = "/telegram"
 lock = threading.Lock()
+
+# ---------- plugin ----------
+REPO = "GianmariaPrevitera/Umbrel_Store"
+BRANCH = "master"
+PLUGINS_REPO_DIR = "gianmaria-telegram-webhook/plugins"
+PLUGINS_DIR = os.path.join(DATA_DIR, "plugins")
+PLUGINS_DATA = os.path.join(DATA_DIR, "plugins_data")
+STATE_PATH = os.path.join(DATA_DIR, "plugins_state.json")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+CMD_RE = re.compile(r"[a-z0-9_]{1,32}")
+FILE_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+RAW_PREFIX = "https://raw.githubusercontent.com/"
 last = {"received": None, "send_error": None}
 
 
@@ -66,14 +81,167 @@ def tg(token, method, payload=None, timeout=15):
         return {"ok": False, "description": str(e)}
 
 
+
+# ---------- gestione plugin ----------
+def http_get(url, limit=300_000):
+    req = urllib.request.Request(url, headers={"User-Agent": "umbrel-telegram-webhook"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("file troppo grande")
+    return data
+
+
+def parse_manifest(name, raw):
+    m = json.loads(raw)
+    if not isinstance(m, dict):
+        raise ValueError("plugin.json non valido")
+    cmd = str(m.get("command") or name.replace("-", "_")).lower().lstrip("/")
+    if not CMD_RE.fullmatch(cmd):
+        raise ValueError("comando non valido")
+    return {
+        "name": name,
+        "command": cmd,
+        "description": str(m.get("description", ""))[:300],
+        "version": str(m.get("version", ""))[:20],
+    }
+
+
+def load_state():
+    try:
+        with open(STATE_PATH, encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    os.replace(tmp, STATE_PATH)
+
+
+def installed_plugins():
+    state, out = load_state(), []
+    try:
+        names = sorted(os.listdir(PLUGINS_DIR))
+    except OSError:
+        return out
+    for name in names:
+        if not NAME_RE.fullmatch(name):
+            continue
+        try:
+            with open(os.path.join(PLUGINS_DIR, name, "plugin.json"), "rb") as f:
+                m = parse_manifest(name, f.read())
+        except (OSError, ValueError):
+            continue
+        m["enabled"] = bool(state.get(name))
+        out.append(m)
+    return out
+
+
+def remote_catalog():
+    url = f"https://api.github.com/repos/{REPO}/contents/{PLUGINS_REPO_DIR}?ref={BRANCH}"
+    items = json.loads(http_get(url))
+    out = []
+    for it in items:
+        name = it.get("name", "")
+        if it.get("type") != "dir" or not NAME_RE.fullmatch(name):
+            continue
+        try:
+            raw = http_get(f"{RAW_PREFIX}{REPO}/{BRANCH}/{PLUGINS_REPO_DIR}/{name}/plugin.json")
+            out.append(parse_manifest(name, raw))
+        except Exception:
+            continue
+    return out
+
+
+def install_plugin(name):
+    url = f"https://api.github.com/repos/{REPO}/contents/{PLUGINS_REPO_DIR}/{name}?ref={BRANCH}"
+    files = [f for f in json.loads(http_get(url)) if f.get("type") == "file"]
+    if len(files) > 20 or {"plugin.json", "plugin.py"} - {f.get("name") for f in files}:
+        raise ValueError("il plugin deve contenere plugin.json e plugin.py (max 20 file)")
+    os.makedirs(PLUGINS_DIR, exist_ok=True)
+    tmp = os.path.join(PLUGINS_DIR, "." + name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    try:
+        for f in files:
+            fname, dl = f.get("name", ""), f.get("download_url") or ""
+            if not FILE_RE.fullmatch(fname) or not dl.startswith(RAW_PREFIX):
+                raise ValueError("file non valido: " + fname)
+            with open(os.path.join(tmp, fname), "wb") as fh:
+                fh.write(http_get(dl))
+        with open(os.path.join(tmp, "plugin.json"), "rb") as fh:
+            parse_manifest(name, fh.read())
+        dest = os.path.join(PLUGINS_DIR, name)
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(tmp, dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def find_plugin(cmd):
+    state = load_state()
+    for p in installed_plugins():
+        if p["command"] == cmd and state.get(p["name"]):
+            return p
+    return None
+
+
+class Ctx:
+    """Oggetto passato a run(ctx) dei plugin."""
+
+    def __init__(self, token, chat_id, plugin, args, msg):
+        self._token, self.chat_id, self.args, self.message = token, chat_id, args, msg
+        self.data_dir = os.path.join(PLUGINS_DATA, plugin["name"])
+        os.makedirs(self.data_dir, exist_ok=True)
+
+    def send(self, text):
+        return tg(self._token, "sendMessage", {"chat_id": self.chat_id, "text": str(text)[:4000]})
+
+
+def run_plugin(plugin, token, chat_id, args, msg):
+    path = os.path.join(PLUGINS_DIR, plugin["name"], "plugin.py")
+    spec = importlib.util.spec_from_file_location("plugin_" + plugin["name"].replace("-", "_"), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ctx = Ctx(token, chat_id, plugin, args, msg)
+    out = mod.run(ctx)
+    if isinstance(out, str) and out:
+        return ctx.send(out)
+    return {"ok": True}
+
+
 def parrot(token, update):
     """Pappagallo: ripete il messaggio ricevuto."""
     msg = update.get("message") or update.get("edited_message")
     if not msg:
         return
     chat_id = msg["chat"]["id"]
-    if msg.get("text"):
-        res = tg(token, "sendMessage", {"chat_id": chat_id, "text": msg["text"]})
+    text = msg.get("text") or ""
+    if text.startswith("/"):
+        parts = text.split(None, 1)
+        cmd = parts[0][1:].split("@")[0].lower()
+        plugin = find_plugin(cmd)
+        if plugin:
+            try:
+                res = run_plugin(plugin, token, chat_id, parts[1] if len(parts) > 1 else "", msg)
+            except Exception:
+                print(f"ERRORE plugin {plugin['name']}:\n{traceback.format_exc()}", flush=True)
+                res = tg(token, "sendMessage", {"chat_id": chat_id, "text": f"Errore nel plugin /{cmd}"})
+            if res.get("ok"):
+                last["send_error"] = None
+                print(f"Plugin {plugin['name']} eseguito per la chat {chat_id}", flush=True)
+            else:
+                last["send_error"] = str(res.get("description"))
+                print(f"ERRORE invio plugin {plugin['name']}: {last['send_error']}", flush=True)
+            return
+    if text:
+        res = tg(token, "sendMessage", {"chat_id": chat_id, "text": text})
     else:  # foto, vocali, sticker...: li rimanda uguali
         res = tg(token, "copyMessage", {
             "chat_id": chat_id,
@@ -128,6 +296,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.page()
         if path == "/api/status":
             return self.status(cfg)
+        if path == "/api/plugins":
+            return self.send_json(200, {"plugins": installed_plugins()})
+        if path == "/api/plugins/available":
+            return self.plugins_available()
         if path == "/healthz":
             return self.send(200, "ok")
         self.send(404, "Not found")
@@ -153,15 +325,24 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     # --- POST ---
+    POST_ROUTES = {
+        "/api/setup": "register",
+        "/api/delete": "unregister",
+        "/api/plugins/install": "plugin_install",
+        "/api/plugins/toggle": "plugin_toggle",
+        "/api/plugins/delete": "plugin_delete",
+    }
+
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         if path == HOOK_PATH:
             return self.webhook()
-        if path in ("/api/setup", "/api/delete"):
+        handler = self.POST_ROUTES.get(path)
+        if handler:
             # difesa CSRF: solo richieste JSON (non inviabili da un form cross-site)
             if "application/json" not in (self.headers.get("Content-Type") or ""):
                 return self.send_json(415, {"ok": False, "error": "Content-Type non valido"})
-            return self.register() if path == "/api/setup" else self.unregister()
+            return getattr(self, handler)()
         self.send(404, "Not found")
 
     def webhook(self):
@@ -179,6 +360,66 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, "ok")  # risposta subito: Telegram non deve riprovare
         if isinstance(update, dict):
             threading.Thread(target=parrot, args=(cfg["token"], update), daemon=True).start()
+
+    def plugins_available(self):
+        try:
+            installed = {p["name"]: p for p in installed_plugins()}
+            cat = remote_catalog()
+        except Exception as e:
+            return self.send_json(502, {"ok": False, "error": "Repository non raggiungibile: " + str(e)})
+        for p in cat:
+            p["installed"] = p["name"] in installed
+            p["update"] = p["name"] in installed and installed[p["name"]]["version"] != p["version"]
+        self.send_json(200, {"ok": True, "available": cat})
+
+    def plugin_body(self):
+        data = self.read_json()
+        name = str(data.get("name", "")) if isinstance(data, dict) else ""
+        if not NAME_RE.fullmatch(name):
+            self.send_json(400, {"ok": False, "error": "Nome plugin non valido"})
+            return None, None
+        return name, data
+
+    def plugin_install(self):
+        name, _ = self.plugin_body()
+        if not name:
+            return
+        try:
+            install_plugin(name)
+        except Exception as e:
+            return self.send_json(400, {"ok": False, "error": "Installazione fallita: " + str(e)})
+        self.send_json(200, {"ok": True})
+
+    def plugin_toggle(self):
+        name, data = self.plugin_body()
+        if not name:
+            return
+        enabled = data.get("enabled") is True
+        with lock:
+            plugins = {p["name"]: p for p in installed_plugins()}
+            if name not in plugins:
+                return self.send_json(404, {"ok": False, "error": "Plugin non installato"})
+            if enabled:
+                clash = [p["name"] for p in plugins.values()
+                         if p["enabled"] and p["name"] != name and p["command"] == plugins[name]["command"]]
+                if clash:
+                    return self.send_json(409, {"ok": False, "error": f"Il comando /{plugins[name]['command']} è già usato da {clash[0]}"})
+            st = load_state()
+            st[name] = enabled
+            save_state(st)
+        self.send_json(200, {"ok": True})
+
+    def plugin_delete(self):
+        name, _ = self.plugin_body()
+        if not name:
+            return
+        with lock:
+            shutil.rmtree(os.path.join(PLUGINS_DIR, name), ignore_errors=True)
+            shutil.rmtree(os.path.join(PLUGINS_DATA, name), ignore_errors=True)
+            st = load_state()
+            st.pop(name, None)
+            save_state(st)
+        self.send_json(200, {"ok": True})
 
     def register(self):
         data = self.read_json()
