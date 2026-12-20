@@ -145,22 +145,30 @@ def installed_plugins():
     return out
 
 
-_catalog_cache = {}  # sha dello zip -> manifest (evita di riscaricare gli zip a ogni apertura)
+ARCHIVE_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
+CATALOG_TTL = 300
+_catalog = {"at": 0.0, "plugins": None, "warnings": []}
 
 
 def zip_files(name, raw):
     """File di un plugin letti in memoria da uno zip.
-    Accetta la cartella <name>/ dentro lo zip oppure i file direttamente nella radice."""
+    Accetta i file nella radice oppure dentro un'unica cartella (di solito <name>/)."""
     zf = zipfile.ZipFile(io.BytesIO(raw))
     entries = {}
     for info in zf.infolist():
         n = info.filename
-        if info.is_dir():
+        if info.is_dir() or n.startswith("__MACOSX/"):
             continue
         if n.startswith("/") or "\\" in n or ".." in n.split("/"):
             raise ValueError("percorso non valido nello zip")
         entries[n] = info
-    prefix = "" if "plugin.json" in entries else name + "/"
+    if "plugin.json" in entries:
+        prefix = ""
+    else:
+        dirs = sorted({n[:-len("plugin.json")] for n in entries if n.endswith("/plugin.json") and n.count("/") == 1})
+        if not dirs:
+            raise ValueError("plugin.json non trovato nello zip")
+        prefix = name + "/" if name + "/" in dirs else dirs[0]
     out = {}
     for n, info in entries.items():
         if not n.startswith(prefix):
@@ -180,28 +188,44 @@ def zip_files(name, raw):
     return out
 
 
-def remote_catalog():
-    url = f"https://api.github.com/repos/{REPO}/contents/{PLUGINS_REPO_DIR}?ref={BRANCH}"
-    out = []
-    for it in json.loads(http_get(url)):
-        fname = it.get("name", "")
+def fetch_plugin_zips():
+    """Scarica l'archivio del repository (nessun limite dell'API GitHub) e ne estrae plugins/*.zip."""
+    zf = zipfile.ZipFile(io.BytesIO(http_get(ARCHIVE_URL, limit=20_000_000)))
+    zips = {}
+    for info in zf.infolist():
+        if info.is_dir() or "/" not in info.filename:
+            continue
+        rel = info.filename.split("/", 1)[1]  # toglie la cartella radice <repo>-<branch>/
+        folder, _, fname = rel.rpartition("/")
         name = fname[:-4]
-        if it.get("type") != "file" or not fname.endswith(".zip") or not NAME_RE.fullmatch(name):
+        if folder != PLUGINS_REPO_DIR or not fname.endswith(".zip") or not NAME_RE.fullmatch(name):
             continue
-        sha, dl = it.get("sha"), it.get("download_url") or ""
+        with zf.open(info) as fh:
+            data = fh.read(300_001)
+        if len(data) <= 300_000:
+            zips[name] = data
+    return zips
+
+
+def remote_catalog(force=False):
+    """(plugin, avvisi): elenco dal repository, in cache per qualche minuto."""
+    if not force and _catalog["plugins"] is not None and time.time() - _catalog["at"] < CATALOG_TTL:
+        return [dict(p) for p in _catalog["plugins"]], list(_catalog["warnings"])
+    out, warnings = [], []
+    for name, data in sorted(fetch_plugin_zips().items()):
         try:
-            if sha not in _catalog_cache:
-                if not dl.startswith(RAW_PREFIX):
-                    continue
-                _catalog_cache[sha] = parse_manifest(name, zip_files(name, http_get(dl))["plugin.json"])
-            out.append(dict(_catalog_cache[sha]))
-        except Exception:
-            continue
-    return out
+            out.append(parse_manifest(name, zip_files(name, data)["plugin.json"]))
+        except Exception as e:
+            warnings.append(f"{name}.zip: {e}")
+    _catalog.update(at=time.time(), plugins=out, warnings=warnings)
+    return [dict(p) for p in out], warnings
 
 
 def install_plugin(name):
-    files = zip_files(name, http_get(f"{RAW_PREFIX}{REPO}/{BRANCH}/{PLUGINS_REPO_DIR}/{name}.zip"))
+    zips = fetch_plugin_zips()
+    if name not in zips:
+        raise ValueError("plugin non presente nel repository")
+    files = zip_files(name, zips[name])
     parse_manifest(name, files["plugin.json"])
     os.makedirs(PLUGINS_DIR, exist_ok=True)
     tmp = os.path.join(PLUGINS_DIR, "." + name + ".tmp")
@@ -331,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             return self.status(cfg)
         if path == "/api/plugins":
-            return self.plugins_list()
+            return self.plugins_list("refresh=1" in self.path)
         if path == "/healthz":
             return self.send(200, "ok")
         self.send(404, "Not found")
@@ -391,15 +415,18 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(update, dict):
             threading.Thread(target=parrot, args=(cfg["token"], update), daemon=True).start()
 
-    def plugins_list(self):
+    def plugins_list(self, force=False):
         installed = {p["name"]: p for p in installed_plugins()}
         plugins, error = {}, None
         try:
-            for p in remote_catalog():
+            catalog, warnings = remote_catalog(force)
+            for p in catalog:
                 i = installed.get(p["name"])
                 p["enabled"] = bool(i and i["enabled"])
                 p["update"] = bool(i and i["version"] != p["version"])
                 plugins[p["name"]] = p
+            if warnings:
+                error = "Zip ignorati: " + "; ".join(warnings)
         except Exception as e:
             error = "Repository non raggiungibile: " + str(e)
         for n, i in installed.items():  # installati ma non (più) nel repository

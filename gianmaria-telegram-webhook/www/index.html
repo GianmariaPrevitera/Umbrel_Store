@@ -95,11 +95,11 @@ refresh();
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const report = r => { if (r.ok) $('msg').innerHTML = ''; else alertBox(r.error || 'Errore', 'danger'); return r.ok; };
 
-async function loadPlugins() {
+async function loadPlugins(force) {
   const tb = $('plugins'); tb.innerHTML = '';
   const row = txt => { const tr = el('tr'); const td = el('td', 'text-secondary', txt); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); };
   let r;
-  try { r = await (await fetch('api/plugins')).json(); } catch (e) { return row(String(e)); }
+  try { r = await (await fetch('api/plugins' + (force === true ? '?refresh=1' : ''))).json(); } catch (e) { return row(String(e)); }
   const pe = $('perr'); pe.classList.toggle('d-none', !r.error); pe.innerHTML = '';
   if (r.error) { const d = el('div', 'alert alert-warning m-3', r.error); pe.appendChild(d); }
   if (!r.plugins.length) return row('Nessun plugin disponibile.');
@@ -125,7 +125,7 @@ async function loadPlugins() {
     tr.appendChild(sw); tb.appendChild(tr);
   });
 }
-$('reload').onclick = loadPlugins;
+$('reload').onclick = () => loadPlugins(true);
 loadPlugins();
 </script>
 </body>
