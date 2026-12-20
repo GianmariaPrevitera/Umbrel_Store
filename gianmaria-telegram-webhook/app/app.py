@@ -242,6 +242,28 @@ def install_plugin(name):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def sync_commands():
+    """Comunica a Telegram i comandi dei plugin abilitati (menu e suggerimenti del bot).
+    Restituisce None se va a buon fine, altrimenti il motivo dell'errore."""
+    cfg = load_config()
+    if not cfg:
+        return None
+    cmds = []
+    for p in sorted(installed_plugins(), key=lambda x: x["command"]):
+        if p["enabled"]:
+            desc = " ".join(p["description"].split())[:256]
+            cmds.append({"command": p["command"], "description": desc if len(desc) >= 3 else f"Esegue /{p['command']}"})
+    if cmds:
+        res = tg(cfg["token"], "setMyCommands", {"commands": cmds[:100]})
+    else:
+        res = tg(cfg["token"], "deleteMyCommands")
+    if res.get("ok"):
+        print("Comandi aggiornati su Telegram: " + (", ".join("/" + c["command"] for c in cmds) or "nessuno"), flush=True)
+        return None
+    print("ERRORE aggiornamento comandi su Telegram: " + str(res.get("description")), flush=True)
+    return str(res.get("description"))
+
+
 def find_plugin(cmd):
     state = load_state()
     for p in installed_plugins():
@@ -464,6 +486,9 @@ class Handler(BaseHTTPRequestHandler):
                 st.pop(name, None)
                 shutil.rmtree(plugin_dir, ignore_errors=True)
             save_state(st)
+            warn = sync_commands()
+        if warn:
+            return self.send_json(200, {"ok": True, "warning": "Plugin aggiornato, ma Telegram non ha accettato i comandi: " + warn})
         self.send_json(200, {"ok": True})
 
     def register(self):
@@ -497,6 +522,7 @@ class Handler(BaseHTTPRequestHandler):
                 "token": token, "public_url": base, "webhook_url": webhook_url, "secret": secret,
                 "bot": "@" + me["result"].get("username", ""),
             })
+        sync_commands()
         self.send_json(200, {"ok": True, "bot": "@" + me["result"].get("username", "")})
 
     def unregister(self):
@@ -510,5 +536,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.makedirs(DATA_DIR, exist_ok=True)
+    threading.Thread(target=sync_commands, daemon=True).start()
     print("In ascolto sulla porta 8080", flush=True)
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
