@@ -297,9 +297,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             return self.status(cfg)
         if path == "/api/plugins":
-            return self.send_json(200, {"plugins": installed_plugins()})
-        if path == "/api/plugins/available":
-            return self.plugins_available()
+            return self.plugins_list()
         if path == "/healthz":
             return self.send(200, "ok")
         self.send(404, "Not found")
@@ -328,9 +326,7 @@ class Handler(BaseHTTPRequestHandler):
     POST_ROUTES = {
         "/api/setup": "register",
         "/api/delete": "unregister",
-        "/api/plugins/install": "plugin_install",
         "/api/plugins/toggle": "plugin_toggle",
-        "/api/plugins/delete": "plugin_delete",
     }
 
     def do_POST(self):
@@ -361,63 +357,51 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(update, dict):
             threading.Thread(target=parrot, args=(cfg["token"], update), daemon=True).start()
 
-    def plugins_available(self):
+    def plugins_list(self):
+        installed = {p["name"]: p for p in installed_plugins()}
+        plugins, error = {}, None
         try:
-            installed = {p["name"]: p for p in installed_plugins()}
-            cat = remote_catalog()
+            for p in remote_catalog():
+                i = installed.get(p["name"])
+                p["enabled"] = bool(i and i["enabled"])
+                p["update"] = bool(i and i["version"] != p["version"])
+                plugins[p["name"]] = p
         except Exception as e:
-            return self.send_json(502, {"ok": False, "error": "Repository non raggiungibile: " + str(e)})
-        for p in cat:
-            p["installed"] = p["name"] in installed
-            p["update"] = p["name"] in installed and installed[p["name"]]["version"] != p["version"]
-        self.send_json(200, {"ok": True, "available": cat})
+            error = "Repository non raggiungibile: " + str(e)
+        for n, i in installed.items():  # installati ma non (più) nel repository
+            if n not in plugins:
+                i["update"] = False
+                plugins[n] = i
+        self.send_json(200, {"plugins": [plugins[n] for n in sorted(plugins)], "error": error})
 
-    def plugin_body(self):
+    def plugin_toggle(self):
+        """Abilita = scarica + abilita (anche per aggiornare). Disabilita = disabilita + elimina."""
         data = self.read_json()
         name = str(data.get("name", "")) if isinstance(data, dict) else ""
         if not NAME_RE.fullmatch(name):
-            self.send_json(400, {"ok": False, "error": "Nome plugin non valido"})
-            return None, None
-        return name, data
-
-    def plugin_install(self):
-        name, _ = self.plugin_body()
-        if not name:
-            return
-        try:
-            install_plugin(name)
-        except Exception as e:
-            return self.send_json(400, {"ok": False, "error": "Installazione fallita: " + str(e)})
-        self.send_json(200, {"ok": True})
-
-    def plugin_toggle(self):
-        name, data = self.plugin_body()
-        if not name:
-            return
+            return self.send_json(400, {"ok": False, "error": "Nome plugin non valido"})
         enabled = data.get("enabled") is True
+        plugin_dir = os.path.join(PLUGINS_DIR, name)
         with lock:
-            plugins = {p["name"]: p for p in installed_plugins()}
-            if name not in plugins:
-                return self.send_json(404, {"ok": False, "error": "Plugin non installato"})
+            st = load_state()
             if enabled:
-                clash = [p["name"] for p in plugins.values()
-                         if p["enabled"] and p["name"] != name and p["command"] == plugins[name]["command"]]
-                if clash:
-                    return self.send_json(409, {"ok": False, "error": f"Il comando /{plugins[name]['command']} è già usato da {clash[0]}"})
-            st = load_state()
-            st[name] = enabled
-            save_state(st)
-        self.send_json(200, {"ok": True})
-
-    def plugin_delete(self):
-        name, _ = self.plugin_body()
-        if not name:
-            return
-        with lock:
-            shutil.rmtree(os.path.join(PLUGINS_DIR, name), ignore_errors=True)
-            shutil.rmtree(os.path.join(PLUGINS_DATA, name), ignore_errors=True)
-            st = load_state()
-            st.pop(name, None)
+                try:
+                    install_plugin(name)
+                except Exception as e:
+                    return self.send_json(400, {"ok": False, "error": "Installazione fallita: " + str(e)})
+                mine = next((p for p in installed_plugins() if p["name"] == name), None)
+                clash = [p["name"] for p in installed_plugins()
+                         if mine and p["enabled"] and p["name"] != name and p["command"] == mine["command"]]
+                if not mine or clash:
+                    shutil.rmtree(plugin_dir, ignore_errors=True)
+                    st.pop(name, None)
+                    save_state(st)
+                    msg = f"Il comando /{mine['command']} è già usato da {clash[0]}" if clash else "Plugin non valido"
+                    return self.send_json(409, {"ok": False, "error": msg})
+                st[name] = True
+            else:
+                st.pop(name, None)
+                shutil.rmtree(plugin_dir, ignore_errors=True)
             save_state(st)
         self.send_json(200, {"ok": True})
 

@@ -10,3 +10,5 @@ Ogni plugin è una cartella in `plugins/<nome>/` con:
 Se `run` restituisce una stringa, viene inviata come risposta.
 
 Il plugin gira dentro l'app e ha accesso alla rete: installa solo plugin di cui ti fidi.
+
+Dalla pagina dell'app, abilitare un plugin lo scarica da questa cartella del repository; disabilitarlo lo elimina.
