@@ -254,7 +254,7 @@ def sync_commands():
             desc = " ".join(p["description"].split())[:256]
             cmds.append({"command": p["command"], "description": desc if len(desc) >= 3 else f"Esegue /{p['command']}"})
     if cmds:
-        res = tg(cfg["token"], "setMyCommands", {"commands": cmds[:100]})
+        res = tg(cfg["token"], "setMyCommands", {"commands": cmds[:100], "scope": {"type": "all_private_chats"}})
     else:
         res = tg(cfg["token"], "deleteMyCommands")
     if res.get("ok"):
