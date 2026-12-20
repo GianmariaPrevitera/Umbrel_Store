@@ -27,5 +27,5 @@ if [ ! -x "$BIN_DIR/prism-web" ] || [ "$(cat "$BIN_DIR/.built" 2>/dev/null)" != 
 fi
 
 chown -R 1000:1000 /data
-export PRISM_DATA_DIR=/data/prism PRISM_DOWNLOAD_DIR=/downloads HOME=/data PORT=8080
+export PRISM_DATA_DIR=/data/prism PRISM_DOWNLOAD_DIR=/downloads HOME=/data PORT=6890
 exec setpriv --reuid=1000 --regid=1000 --clear-groups "$BIN_DIR/prism-web"

@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-prism
 category: files
 name: Prism
-version: "1.0.1"
+version: "1.0.2"
 tagline: Download manager veloce, fino a 32 connessioni per file
 description: >-
   Prism è un download manager open source basato sul motore di Prism Download Manager: ogni file viene scaricato con fino a 32 connessioni in parallelo e i download interrotti riprendono da dove si sono fermati.
@@ -13,14 +13,14 @@ description: >-
 
   I file vengono salvati nella cartella Downloads di umbrelOS. ffmpeg è incluso nell'app; yt-dlp non è incluso.
 releaseNotes: >-
-  Nessuna immagine Docker da pubblicare: al primo avvio l'app compila il motore di Prism (può richiedere molto tempo, serve connessione a internet) e poi parte subito. ffmpeg incluso, yt-dlp mai scaricato.
+  Porta cambiata in 6890.
 developer: Gianmaria
 website: https://github.com/FortoGraphy/prism-download-manager
 dependencies: []
 repo: https://github.com/GianmariaPrevitera/Umbrel_Store
 support: https://github.com/GianmariaPrevitera/Umbrel_Store/issues
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-prism/icon.svg
-port: 8080
+port: 6890
 gallery: []
 path: ""
 defaultPassword: ""
