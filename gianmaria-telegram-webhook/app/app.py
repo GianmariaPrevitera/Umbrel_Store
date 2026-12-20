@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,15 +14,17 @@ WWW_DIR = os.environ.get("WWW_DIR", "/www")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 lock = threading.Lock()
+last = {"received": None, "send_error": None}
 
 
 # ---------- configurazione ----------
 def load_config():
     try:
         with open(CONFIG_PATH, encoding="utf-8") as f:
-            return json.load(f)
+            cfg = json.load(f)
     except (OSError, ValueError):
         return None
+    return cfg if isinstance(cfg, dict) and cfg.get("webhook_url") else None
 
 
 def save_config(cfg):
@@ -65,13 +68,19 @@ def parrot(token, update):
         return
     chat_id = msg["chat"]["id"]
     if msg.get("text"):
-        tg(token, "sendMessage", {"chat_id": chat_id, "text": msg["text"]})
+        res = tg(token, "sendMessage", {"chat_id": chat_id, "text": msg["text"]})
     else:  # foto, vocali, sticker...: li rimanda uguali
-        tg(token, "copyMessage", {
+        res = tg(token, "copyMessage", {
             "chat_id": chat_id,
             "from_chat_id": chat_id,
             "message_id": msg["message_id"],
         })
+    if res.get("ok"):
+        last["send_error"] = None
+        print(f"Risposta inviata alla chat {chat_id}", flush=True)
+    else:
+        last["send_error"] = str(res.get("description"))
+        print(f"ERRORE invio alla chat {chat_id}: {last['send_error']}", flush=True)
 
 
 # ---------- HTTP ----------
@@ -130,17 +139,19 @@ class Handler(BaseHTTPRequestHandler):
             "registered": True,
             "bot": cfg.get("bot"),
             "public_url": cfg.get("public_url"),
-            "webhook_url": f'{cfg.get("public_url")}/webhook/{cfg["path"]}',
+            "webhook_url": cfg["webhook_url"],
             "pending_update_count": info.get("pending_update_count"),
             "last_error_message": info.get("last_error_message"),
-            "telegram_url_matches": info.get("url", "").endswith("/webhook/" + cfg["path"]),
+            "last_received": last["received"],
+            "last_send_error": last["send_error"],
+            "telegram_url_matches": info.get("url") == cfg["webhook_url"],
         })
 
     # --- POST ---
     def do_POST(self):
         path = self.path.split("?", 1)[0]
-        if path.startswith("/webhook/"):
-            return self.webhook(path[len("/webhook/"):])
+        if path in ("/webhook", "/webhook/"):
+            return self.webhook()
         if path in ("/api/setup", "/api/delete"):
             # difesa CSRF: solo richieste JSON (non inviabili da un form cross-site)
             if "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -148,13 +159,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.register() if path == "/api/setup" else self.unregister()
         self.send(404, "Not found")
 
-    def webhook(self, key):
+    def webhook(self):
         cfg = load_config()
         got = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-        if not cfg or not secrets.compare_digest(key, cfg["path"]) \
-                or not secrets.compare_digest(got, cfg["secret"]):
+        if not cfg:
+            print("Webhook rifiutato: nessuna configurazione", flush=True)
+            return self.send(403, "Forbidden")
+        if not secrets.compare_digest(got.encode(), cfg["secret"].encode()):
+            print("Webhook rifiutato: intestazione segreta mancante o errata", flush=True)
             return self.send(403, "Forbidden")
         update = self.read_json()
+        last["received"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        print("Aggiornamento ricevuto da Telegram", flush=True)
         self.send(200, "ok")  # risposta subito: Telegram non deve riprovare
         if isinstance(update, dict):
             threading.Thread(target=parrot, args=(cfg["token"], update), daemon=True).start()
@@ -167,8 +183,8 @@ class Handler(BaseHTTPRequestHandler):
         base = str(data.get("public_url", "")).strip().rstrip("/")
         if not re.fullmatch(r"\d{5,}:[A-Za-z0-9_-]{30,}", token):
             return self.send_json(400, {"ok": False, "error": "Token del bot non valido"})
-        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[^\s?#]*)?", base):
-            return self.send_json(400, {"ok": False, "error": "L'indirizzo pubblico deve essere HTTPS (es. https://bot.miodominio.it)"})
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", base):
+            return self.send_json(400, {"ok": False, "error": "Inserisci solo il dominio in HTTPS, senza percorso (es. https://miodominio.com)"})
         me = tg(token, "getMe")
         if not me.get("ok"):
             return self.send_json(400, {"ok": False, "error": "Token rifiutato da Telegram: " + str(me.get("description"))})
@@ -176,9 +192,10 @@ class Handler(BaseHTTPRequestHandler):
             old = load_config()
             if old and old["token"] != token:
                 tg(old["token"], "deleteWebhook")
-            path, secret = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
+            secret = secrets.token_urlsafe(32)
+            webhook_url = f"{base}/webhook/"
             res = tg(token, "setWebhook", {
-                "url": f"{base}/webhook/{path}",
+                "url": webhook_url,
                 "secret_token": secret,
                 "allowed_updates": ["message", "edited_message"],
                 "drop_pending_updates": True,
@@ -186,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
             if not res.get("ok"):
                 return self.send_json(400, {"ok": False, "error": "setWebhook fallito: " + str(res.get("description"))})
             save_config({
-                "token": token, "public_url": base, "path": path, "secret": secret,
+                "token": token, "public_url": base, "webhook_url": webhook_url, "secret": secret,
                 "bot": "@" + me["result"].get("username", ""),
             })
         self.send_json(200, {"ok": True, "bot": "@" + me["result"].get("username", "")})

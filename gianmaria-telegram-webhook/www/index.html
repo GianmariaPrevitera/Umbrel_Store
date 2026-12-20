@@ -23,9 +23,9 @@
           <div class="form-hint">Lo ottieni da @BotFather.</div>
         </div>
         <div class="mb-3">
-          <label class="form-label">Indirizzo pubblico HTTPS dell'app</label>
-          <input id="url" type="url" class="form-control" placeholder="https://bot.miodominio.it">
-          <div class="form-hint">L'indirizzo del tunnel (Cloudflare Tunnel, Tailscale Funnel…) che punta a questa app.</div>
+          <label class="form-label">Il tuo dominio</label>
+          <input id="url" type="url" class="form-control" placeholder="https://miodominio.com">
+          <div class="form-hint">Solo il dominio in HTTPS: il webhook viene registrato su <code>/webhook/</code>. Il dominio deve puntare a questa app (tunnel o reverse proxy).</div>
         </div>
         <button id="save" class="btn btn-primary">Registra webhook</button>
       </div>
@@ -39,9 +39,9 @@
           <tbody>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/</code></td><td>Login umbrelOS</td><td>Questa pagina: stato del webhook ed elenco degli endpoint.</td></tr>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/api/status</code></td><td>Login umbrelOS</td><td>Stato della registrazione (bot, indirizzo, aggiornamenti in coda, ultimo errore di Telegram) in JSON.</td></tr>
-            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/setup</code></td><td>Login umbrelOS</td><td>Verifica il token, registra il webhook su Telegram e salva la configurazione. Corpo JSON: <code>token</code>, <code>public_url</code>.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/setup</code></td><td>Login umbrelOS</td><td>Verifica il token, registra su Telegram il webhook <code>&lt;dominio&gt;/webhook/</code> e salva la configurazione. Corpo JSON: <code>token</code>, <code>public_url</code> (solo dominio).</td></tr>
             <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/delete</code></td><td>Login umbrelOS</td><td>Rimuove il webhook da Telegram e cancella la configurazione salvata.</td></tr>
-            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/webhook/&lt;percorso-segreto&gt;</code></td><td>Pubblico (con segreto)</td><td>Riceve gli aggiornamenti da Telegram, verifica l'intestazione segreta <code>X-Telegram-Bot-Api-Secret-Token</code> e ripete il messaggio a chi lo ha inviato (pappagallo). Risponde 403 se il segreto non corrisponde.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/webhook/</code></td><td>Pubblico (con segreto)</td><td>Riceve gli aggiornamenti da Telegram, verifica l'intestazione segreta <code>X-Telegram-Bot-Api-Secret-Token</code> e ripete il messaggio a chi lo ha inviato (pappagallo). Risponde 403 se il segreto non corrisponde.</td></tr>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/healthz</code></td><td>Login umbrelOS</td><td>Risponde <code>ok</code> se l'app è in esecuzione.</td></tr>
           </tbody>
         </table>
@@ -70,9 +70,12 @@ async function refresh() {
   $('status').innerHTML = '';
   if (s.registered) {
     const d = document.createElement('div');
-    d.className = 'alert alert-' + (s.telegram_url_matches && !s.last_error_message ? 'success' : 'warning');
+    d.className = 'alert alert-' + (s.telegram_url_matches && !s.last_error_message && !s.last_send_error ? 'success' : 'warning');
     d.textContent = 'Webhook attivo per ' + s.bot + ' → ' + s.webhook_url +
-      (s.last_error_message ? ' (ultimo errore: ' + s.last_error_message + ')' : '');
+      (s.last_error_message ? ' | Telegram non riesce a raggiungerlo: ' + s.last_error_message : '') +
+      (s.last_send_error ? ' | errore nell\'inviare la risposta: ' + s.last_send_error : '') +
+      ' | ultimo aggiornamento ricevuto: ' + (s.last_received || 'nessuno') +
+      ' | in coda su Telegram: ' + s.pending_update_count;
     $('status').appendChild(d);
   }
 }
