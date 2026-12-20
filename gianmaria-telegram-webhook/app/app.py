@@ -13,6 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 WWW_DIR = os.environ.get("WWW_DIR", "/www")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+# nginx pubblica l'app sotto /webhook/ e toglie il prefisso prima di inoltrare:
+# Telegram chiama <dominio>/webhook/telegram, l'app riceve /telegram
+PUBLIC_PREFIX = "/webhook"
+HOOK_PATH = "/telegram"
 lock = threading.Lock()
 last = {"received": None, "send_error": None}
 
@@ -24,7 +28,8 @@ def load_config():
             cfg = json.load(f)
     except (OSError, ValueError):
         return None
-    return cfg if isinstance(cfg, dict) and cfg.get("webhook_url") else None
+    ok = isinstance(cfg, dict) and str(cfg.get("webhook_url", "")).endswith(PUBLIC_PREFIX + HOOK_PATH)
+    return cfg if ok else None
 
 
 def save_config(cfg):
@@ -150,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
     # --- POST ---
     def do_POST(self):
         path = self.path.split("?", 1)[0]
-        if path in ("/webhook", "/webhook/"):
+        if path == HOOK_PATH:
             return self.webhook()
         if path in ("/api/setup", "/api/delete"):
             # difesa CSRF: solo richieste JSON (non inviabili da un form cross-site)
@@ -193,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             if old and old["token"] != token:
                 tg(old["token"], "deleteWebhook")
             secret = secrets.token_urlsafe(32)
-            webhook_url = f"{base}/webhook/"
+            webhook_url = f"{base}{PUBLIC_PREFIX}{HOOK_PATH}"
             res = tg(token, "setWebhook", {
                 "url": webhook_url,
                 "secret_token": secret,

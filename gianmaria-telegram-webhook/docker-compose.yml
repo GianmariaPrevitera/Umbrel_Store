@@ -7,7 +7,7 @@ services:
       APP_PORT: 8080
       # Solo l'indirizzo del webhook è pubblico (Telegram deve poterlo chiamare).
       # Pagina di registrazione e API restano dietro il login di umbrelOS.
-      PROXY_AUTH_WHITELIST: "/webhook,/webhook/,/webhook/*"
+      PROXY_AUTH_WHITELIST: "/telegram"
 
   web:
     image: python:3.12-alpine

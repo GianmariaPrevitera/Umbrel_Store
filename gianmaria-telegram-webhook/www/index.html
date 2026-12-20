@@ -25,7 +25,7 @@
         <div class="mb-3">
           <label class="form-label">Il tuo dominio</label>
           <input id="url" type="url" class="form-control" placeholder="https://miodominio.com">
-          <div class="form-hint">Solo il dominio in HTTPS: il webhook viene registrato su <code>/webhook/</code>. Il dominio deve puntare a questa app (tunnel o reverse proxy).</div>
+          <div class="form-hint">Solo il dominio in HTTPS: il webhook viene registrato su <code>/webhook/telegram</code>. Il dominio deve inoltrare <code>/webhook/</code> a questa app (nginx).</div>
         </div>
         <button id="save" class="btn btn-primary">Registra webhook</button>
       </div>
@@ -33,15 +33,16 @@
 
     <div class="card mb-3">
       <div class="card-header"><h3 class="card-title">Endpoint</h3></div>
+      <div class="card-body border-bottom text-secondary">I percorsi sono quelli interni all'app: dal dominio sono tutti sotto <code>/webhook/</code> (nginx toglie il prefisso).</div>
       <div class="table-responsive">
         <table class="table table-vcenter card-table">
           <thead><tr><th>Metodo</th><th>Percorso</th><th>Accesso</th><th>Cosa fa</th></tr></thead>
           <tbody>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/</code></td><td>Login umbrelOS</td><td>Questa pagina: stato del webhook ed elenco degli endpoint.</td></tr>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/api/status</code></td><td>Login umbrelOS</td><td>Stato della registrazione (bot, indirizzo, aggiornamenti in coda, ultimo errore di Telegram) in JSON.</td></tr>
-            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/setup</code></td><td>Login umbrelOS</td><td>Verifica il token, registra su Telegram il webhook <code>&lt;dominio&gt;/webhook/</code> e salva la configurazione. Corpo JSON: <code>token</code>, <code>public_url</code> (solo dominio).</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/setup</code></td><td>Login umbrelOS</td><td>Verifica il token, registra su Telegram il webhook <code>&lt;dominio&gt;/webhook/telegram</code> e salva la configurazione. Corpo JSON: <code>token</code>, <code>public_url</code> (solo dominio).</td></tr>
             <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/api/delete</code></td><td>Login umbrelOS</td><td>Rimuove il webhook da Telegram e cancella la configurazione salvata.</td></tr>
-            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/webhook/</code></td><td>Pubblico (con segreto)</td><td>Riceve gli aggiornamenti da Telegram, verifica l'intestazione segreta <code>X-Telegram-Bot-Api-Secret-Token</code> e ripete il messaggio a chi lo ha inviato (pappagallo). Risponde 403 se il segreto non corrisponde.</td></tr>
+            <tr><td><span class="badge bg-blue-lt">POST</span></td><td><code>/telegram</code> (dal dominio: <code>/webhook/telegram</code>)</td><td>Pubblico (con segreto)</td><td>Riceve gli aggiornamenti da Telegram, verifica l'intestazione segreta <code>X-Telegram-Bot-Api-Secret-Token</code> e ripete il messaggio a chi lo ha inviato (pappagallo). Risponde 403 se il segreto non corrisponde.</td></tr>
             <tr><td><span class="badge bg-green-lt">GET</span></td><td><code>/healthz</code></td><td>Login umbrelOS</td><td>Risponde <code>ok</code> se l'app è in esecuzione.</td></tr>
           </tbody>
         </table>
