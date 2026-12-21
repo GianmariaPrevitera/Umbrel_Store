@@ -242,23 +242,54 @@ def install_plugin(name):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+MANAGED_PATH = os.path.join(DATA_DIR, "commands_managed.json")
+CMD_SCOPE = {"type": "all_private_chats"}
+
+
+def load_managed():
+    try:
+        with open(MANAGED_PATH, encoding="utf-8") as f:
+            v = json.load(f)
+        return {str(c) for c in v} if isinstance(v, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
 def sync_commands():
-    """Comunica a Telegram i comandi dei plugin abilitati (menu e suggerimenti del bot).
-    Restituisce None se va a buon fine, altrimenti il motivo dell'errore."""
+    """Aggiunge/toglie nel menu di Telegram i comandi dei plugin, senza toccare gli altri
+    (quelli impostati a mano da BotFather restano). Restituisce None se va a buon fine,
+    altrimenti il motivo dell'errore."""
     cfg = load_config()
     if not cfg:
         return None
-    cmds = []
-    for p in sorted(installed_plugins(), key=lambda x: x["command"]):
+    token = cfg["token"]
+    cur = tg(token, "getMyCommands", {"scope": CMD_SCOPE})
+    if cur.get("ok") and not cur.get("result"):
+        # lista delle chat private ancora vuota: parte da quella generale, che altrimenti verrebbe nascosta
+        cur = tg(token, "getMyCommands")
+    if not cur.get("ok"):  # senza la lista attuale non si tocca nulla
+        print("ERRORE lettura comandi da Telegram: " + str(cur.get("description")), flush=True)
+        return str(cur.get("description"))
+    current = cur.get("result") or []
+    plugins = installed_plugins()
+    enabled = []
+    for p in sorted(plugins, key=lambda x: x["command"]):
         if p["enabled"]:
             desc = " ".join(p["description"].split())[:256]
-            cmds.append({"command": p["command"], "description": desc if len(desc) >= 3 else f"Esegue /{p['command']}"})
+            enabled.append({"command": p["command"], "description": desc if len(desc) >= 3 else f"Esegue /{p['command']}"})
+    managed = load_managed() | {p["command"] for p in plugins}
+    cmds = ([c for c in current if c.get("command") not in managed] + enabled)[:100]
     if cmds:
-        res = tg(cfg["token"], "setMyCommands", {"commands": cmds[:100], "scope": {"type": "all_private_chats"}})
+        res = tg(token, "setMyCommands", {"commands": cmds[:100], "scope": CMD_SCOPE})
     else:
-        res = tg(cfg["token"], "deleteMyCommands")
+        res = tg(token, "deleteMyCommands", {"scope": CMD_SCOPE})
     if res.get("ok"):
-        print("Comandi aggiornati su Telegram: " + (", ".join("/" + c["command"] for c in cmds) or "nessuno"), flush=True)
+        try:
+            with open(MANAGED_PATH, "w", encoding="utf-8") as f:
+                json.dump(sorted(c["command"] for c in enabled), f)
+        except OSError:
+            pass
+        print("Comandi su Telegram: " + (", ".join("/" + c["command"] for c in cmds) or "nessuno"), flush=True)
         return None
     print("ERRORE aggiornamento comandi su Telegram: " + str(res.get("description")), flush=True)
     return str(res.get("description"))
@@ -272,28 +303,162 @@ def find_plugin(cmd):
     return None
 
 
-class Ctx:
-    """Oggetto passato a run(ctx) dei plugin."""
-
-    def __init__(self, token, chat_id, plugin, args, msg):
-        self._token, self.chat_id, self.args, self.message = token, chat_id, args, msg
-        self.data_dir = os.path.join(PLUGINS_DATA, plugin["name"])
-        os.makedirs(self.data_dir, exist_ok=True)
-
-    def send(self, text):
-        return tg(self._token, "sendMessage", {"chat_id": self.chat_id, "text": str(text)[:4000]})
+ALLOWED_UPDATES = ["message", "edited_message", "callback_query"]
 
 
-def run_plugin(plugin, token, chat_id, args, msg):
+def load_plugin_module(plugin):
     path = os.path.join(PLUGINS_DIR, plugin["name"], "plugin.py")
     spec = importlib.util.spec_from_file_location("plugin_" + plugin["name"].replace("-", "_"), path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+class Ctx:
+    """Oggetto passato ai plugin: run(ctx) per i comandi, on_callback(ctx) per i clic sui pulsanti."""
+
+    def __init__(self, token, chat_id, plugin, args, msg, callback=None):
+        self._token = token
+        self._command = plugin["command"]
+        self.chat_id, self.args, self.message = chat_id, args, msg
+        self.callback = callback  # None se non è un clic su un pulsante
+        self.data = callback["data"] if callback else ""
+        self.answered = False
+        self.data_dir = os.path.join(PLUGINS_DATA, plugin["name"])
+        os.makedirs(self.data_dir, exist_ok=True)
+
+    # --- pulsanti ---
+    def button(self, text, data=None, url=None):
+        """Pulsante inline: con `data` il clic arriva a on_callback del plugin, con `url` apre un link."""
+        b = {"text": str(text)}
+        if url:
+            b["url"] = str(url)
+        else:
+            cd = f"{self._command}:{'' if data is None else data}"
+            if len(cd.encode()) > 64:
+                raise ValueError("i dati del pulsante superano i 64 byte consentiti da Telegram")
+            b["callback_data"] = cd
+        return b
+
+    @staticmethod
+    def _markup(buttons):
+        if not buttons:
+            return None
+        rows = [buttons] if all(isinstance(b, dict) for b in buttons) else buttons
+        return {"inline_keyboard": rows}
+
+    def _call(self, method, payload):
+        res = tg(self._token, method, payload)
+        if not res.get("ok"):
+            print(f"ERRORE {method}: {res.get('description')}", flush=True)
+        return res
+
+    def _target(self, message_id):
+        mid = message_id or (self.callback or {}).get("message_id")
+        if not mid:
+            raise ValueError("message_id mancante")
+        return {"chat_id": self.chat_id, "message_id": mid}
+
+    # --- messaggi ---
+    def send(self, text, buttons=None, parse_mode=None):
+        payload = {"chat_id": self.chat_id, "text": str(text)[:4000]}
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        if buttons:
+            payload["reply_markup"] = self._markup(buttons)
+        return self._call("sendMessage", payload)
+
+    def edit(self, text, buttons=None, message_id=None, parse_mode=None):
+        """Modifica il testo di un messaggio (di default quello del pulsante cliccato).
+        Se non passi `buttons`, la tastiera viene tolta."""
+        payload = dict(self._target(message_id), text=str(text)[:4000])
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        if buttons:
+            payload["reply_markup"] = self._markup(buttons)
+        return self._call("editMessageText", payload)
+
+    def edit_buttons(self, buttons, message_id=None):
+        """Cambia solo i pulsanti di un messaggio (senza `buttons` li toglie)."""
+        payload = dict(self._target(message_id), reply_markup=self._markup(buttons) or {"inline_keyboard": []})
+        return self._call("editMessageReplyMarkup", payload)
+
+    def answer(self, text=None, alert=False):
+        """Conferma il clic: toglie l'icona di caricamento dal pulsante (con `text` mostra un avviso)."""
+        if not self.callback or self.answered:
+            return {"ok": False, "description": "nessun clic da confermare"}
+        self.answered = True
+        payload = {"callback_query_id": self.callback["id"]}
+        if text:
+            payload.update(text=str(text)[:200], show_alert=bool(alert))
+        return self._call("answerCallbackQuery", payload)
+
+
+def run_plugin(plugin, token, chat_id, args, msg):
+    mod = load_plugin_module(plugin)
     ctx = Ctx(token, chat_id, plugin, args, msg)
     out = mod.run(ctx)
     if isinstance(out, str) and out:
         return ctx.send(out)
     return {"ok": True}
+
+
+def handle_callback(token, cq):
+    """Clic su un pulsante: i dati sono 'comando:dati' e vanno a on_callback(ctx) del plugin abilitato."""
+    cmd, sep, payload = (cq.get("data") or "").partition(":")
+    plugin = find_plugin(cmd) if sep else None
+    msg = cq.get("message") or {}
+    ctx = None
+    try:
+        if plugin:
+            mod = load_plugin_module(plugin)
+            if hasattr(mod, "on_callback"):
+                callback = {
+                    "id": cq.get("id"), "data": payload, "raw": cq.get("data"), "from": cq.get("from"),
+                    "chat_id": (msg.get("chat") or {}).get("id"), "message_id": msg.get("message_id"),
+                }
+                ctx = Ctx(token, callback["chat_id"], plugin, "", msg, callback)
+                out = mod.on_callback(ctx)
+                if isinstance(out, str) and out:
+                    ctx.edit(out)
+                print(f"Pulsante gestito dal plugin {plugin['name']}", flush=True)
+    except Exception:
+        print(f"ERRORE plugin (pulsante {cq.get('data')}):\n{traceback.format_exc()}", flush=True)
+        if ctx:
+            ctx.answer("Errore nel plugin", alert=True)
+    # Telegram deve sempre ricevere la risposta, altrimenti il pulsante resta in caricamento
+    if cq.get("id") and not (ctx and ctx.answered):
+        ans = {"callback_query_id": cq["id"]}
+        if ctx is None:
+            ans["text"] = "Azione non più disponibile"
+        tg(token, "answerCallbackQuery", ans)
+
+
+def handle_update(token, update):
+    if update.get("callback_query"):
+        return handle_callback(token, update["callback_query"])
+    parrot(token, update)
+
+
+def sync_webhook():
+    """Se il webhook già registrato non riceve i clic sui pulsanti, aggiorna allowed_updates."""
+    cfg = load_config()
+    if not cfg:
+        return
+    info = tg(cfg["token"], "getWebhookInfo").get("result") or {}
+    have = info.get("allowed_updates")
+    if info.get("url") != cfg["webhook_url"] or have is None or set(ALLOWED_UPDATES) <= set(have):
+        return
+    res = tg(cfg["token"], "setWebhook", {
+        "url": cfg["webhook_url"], "secret_token": cfg["secret"], "allowed_updates": ALLOWED_UPDATES,
+    })
+    print("Webhook aggiornato per ricevere i pulsanti" if res.get("ok")
+          else "ERRORE aggiornamento webhook: " + str(res.get("description")), flush=True)
+
+
+def startup_sync():
+    sync_webhook()
+    sync_commands()
 
 
 def parrot(token, update):
@@ -435,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
         print("Aggiornamento ricevuto da Telegram", flush=True)
         self.send(200, "ok")  # risposta subito: Telegram non deve riprovare
         if isinstance(update, dict):
-            threading.Thread(target=parrot, args=(cfg["token"], update), daemon=True).start()
+            threading.Thread(target=handle_update, args=(cfg["token"], update), daemon=True).start()
 
     def plugins_list(self, force=False):
         installed = {p["name"]: p for p in installed_plugins()}
@@ -513,7 +678,7 @@ class Handler(BaseHTTPRequestHandler):
             res = tg(token, "setWebhook", {
                 "url": webhook_url,
                 "secret_token": secret,
-                "allowed_updates": ["message", "edited_message"],
+                "allowed_updates": ALLOWED_UPDATES,
                 "drop_pending_updates": True,
             })
             if not res.get("ok"):
@@ -536,6 +701,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.makedirs(DATA_DIR, exist_ok=True)
-    threading.Thread(target=sync_commands, daemon=True).start()
+    threading.Thread(target=startup_sync, daemon=True).start()
     print("In ascolto sulla porta 8080", flush=True)
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
