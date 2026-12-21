@@ -33,6 +33,35 @@
 
     <div class="card mb-3">
       <div class="card-header">
+        <h3 class="card-title">Accesso (ACL)</h3>
+        <div class="card-actions"><button id="aclreload" class="btn btn-sm">Aggiorna</button></div>
+      </div>
+      <div class="card-body border-bottom text-secondary">Solo gli utenti in elenco possono usare il bot e i suoi pulsanti: tutti gli altri vengono ignorati. Per conoscere il proprio ID, un utente scrive <code>/id</code> al bot (risponde a chiunque).</div>
+      <div id="aclwarn" class="d-none"></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>ID utente</th><th>Nome</th><th></th></tr></thead>
+          <tbody id="acl"></tbody>
+        </table>
+      </div>
+      <div class="card-body border-top">
+        <div class="row g-2">
+          <div class="col-md-4"><input id="aclid" class="form-control" inputmode="numeric" placeholder="ID numerico (es. 123456789)"></div>
+          <div class="col-md-5"><input id="acllabel" class="form-control" placeholder="Nome (facoltativo)"></div>
+          <div class="col-md-3"><button id="acladd" class="btn btn-primary w-100">Autorizza</button></div>
+        </div>
+      </div>
+      <div class="card-header border-top"><h3 class="card-title">Accessi negati di recente</h3></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>ID utente</th><th>Nome</th><th>Tentativi</th><th>Ultimo</th><th></th></tr></thead>
+          <tbody id="denied"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header">
         <h3 class="card-title">Plugin</h3>
         <div class="card-actions"><button id="reload" class="btn btn-sm">Aggiorna elenco</button></div>
       </div>
@@ -127,6 +156,39 @@ async function loadPlugins(force) {
 }
 $('reload').onclick = () => loadPlugins(true);
 loadPlugins();
+
+// ---------- ACL ----------
+async function loadAcl() {
+  const r = await (await fetch('api/acl')).json();
+  const rows = (tb, list, build, emptyText, cols) => {
+    tb.innerHTML = '';
+    if (!list.length) { const tr = el('tr'); const td = el('td', 'text-secondary', emptyText); td.colSpan = cols; tr.appendChild(td); tb.appendChild(tr); }
+    list.forEach(x => tb.appendChild(build(x)));
+  };
+  const w = $('aclwarn'); w.innerHTML = ''; w.classList.toggle('d-none', r.users.length > 0);
+  if (!r.users.length) w.appendChild(el('div', 'alert alert-warning m-3', 'Nessun utente autorizzato: il bot ignora tutti. Aggiungi il tuo ID qui sotto.'));
+  rows($('acl'), r.users, u => {
+    const tr = el('tr'); tr.appendChild(el('td', null, String(u.id))); tr.appendChild(el('td', null, u.label));
+    const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-outline-danger', 'Rimuovi');
+    b.onclick = async () => { if (!confirm('Rimuovere ' + u.id + '?')) return; report(await post('api/acl/remove', {id: u.id})); loadAcl(); };
+    act.appendChild(b); tr.appendChild(act); return tr;
+  }, 'Nessuno.', 3);
+  rows($('denied'), r.denied, d => {
+    const tr = el('tr'); tr.appendChild(el('td', null, String(d.id)));
+    tr.appendChild(el('td', null, (d.name || '') + (d.username ? ' @' + d.username : '')));
+    tr.appendChild(el('td', null, String(d.count))); tr.appendChild(el('td', null, d.last));
+    const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-primary', 'Autorizza');
+    b.onclick = async () => { report(await post('api/acl/add', {id: d.id})); loadAcl(); };
+    act.appendChild(b); tr.appendChild(act); return tr;
+  }, 'Nessun accesso negato.', 5);
+}
+$('acladd').onclick = async () => {
+  const id = $('aclid').value.trim();
+  if (!report(await post('api/acl/add', {id: id, label: $('acllabel').value}))) return;
+  $('aclid').value = ''; $('acllabel').value = ''; loadAcl();
+};
+$('aclreload').onclick = loadAcl;
+loadAcl();
 </script>
 </body>
 </html>

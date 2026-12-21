@@ -434,9 +434,72 @@ def handle_callback(token, cq):
         tg(token, "answerCallbackQuery", ans)
 
 
+# ---------- ACL (elenco utenti autorizzati, per ID numerico) ----------
+ACL_PATH = os.path.join(DATA_DIR, "acl.json")
+RESERVED_COMMANDS = {"id"}  # comandi dell'app, non assegnabili ai plugin
+denied = {}  # ID -> ultimi accessi negati (solo in memoria, max 20)
+
+
+def load_acl():
+    """{ID: etichetta}. File assente o illeggibile = nessun utente autorizzato."""
+    try:
+        with open(ACL_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return {int(u["id"]): str(u.get("label", ""))[:40] for u in data.get("users", [])}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def save_acl(users):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = ACL_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"users": [{"id": i, "label": l} for i, l in users.items()]}, f)
+    os.replace(tmp, ACL_PATH)
+
+
+def note_denied(user):
+    uid = user.get("id")
+    if not isinstance(uid, int):
+        return
+    name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)
+    with lock:
+        e = denied.setdefault(uid, {"id": uid, "count": 0})
+        e.update(name=name, username=user.get("username") or "", ts=time.time(),
+                 last=time.strftime("%Y-%m-%d %H:%M:%S"), count=e["count"] + 1)
+        while len(denied) > 20:
+            denied.pop(min(denied, key=lambda k: denied[k]["ts"]))
+
+
 def handle_update(token, update):
-    if update.get("callback_query"):
-        return handle_callback(token, update["callback_query"])
+    cq = update.get("callback_query")
+    msg = update.get("message") or update.get("edited_message") or {}
+    user = (cq or msg).get("from") or {}
+    uid = user.get("id")
+    allowed = isinstance(uid, int) and uid in load_acl()
+
+    # /id è sempre disponibile: serve a scoprire il proprio ID da far autorizzare
+    text = (msg.get("text") or "").split(None, 1)
+    if text and text[0].split("@")[0].lower() == "/id" and isinstance(uid, int):
+        if not allowed:
+            note_denied(user)
+        tg(token, "sendMessage", {
+            "chat_id": msg["chat"]["id"], "parse_mode": "HTML",
+            "text": f"🆔 Il tuo ID Telegram è <code>{uid}</code>\n" + (
+                "✅ Sei autorizzato." if allowed else "⛔ Non sei autorizzato: comunica questo ID all'amministratore."),
+        })
+        return
+
+    if not allowed:
+        note_denied(user)
+        print(f"Accesso negato all'utente {uid}", flush=True)
+        if cq and cq.get("id"):  # il pulsante non deve restare in caricamento
+            tg(token, "answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Non autorizzato"})
+        return
+
+    if cq:
+        return handle_callback(token, cq)
     parrot(token, update)
 
 
@@ -543,6 +606,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.status(cfg)
         if path == "/api/plugins":
             return self.plugins_list("refresh=1" in self.path)
+        if path == "/api/acl":
+            return self.acl_list()
         if path == "/healthz":
             return self.send(200, "ok")
         self.send(404, "Not found")
@@ -572,6 +637,8 @@ class Handler(BaseHTTPRequestHandler):
         "/api/setup": "register",
         "/api/delete": "unregister",
         "/api/plugins/toggle": "plugin_toggle",
+        "/api/acl/add": "acl_add",
+        "/api/acl/remove": "acl_remove",
     }
 
     def do_POST(self):
@@ -622,6 +689,49 @@ class Handler(BaseHTTPRequestHandler):
                 plugins[n] = i
         self.send_json(200, {"plugins": [plugins[n] for n in sorted(plugins)], "error": error})
 
+    def acl_list(self):
+        users = load_acl()
+        with lock:
+            den = sorted((dict(d) for d in denied.values() if d["id"] not in users), key=lambda d: -d["ts"])
+        self.send_json(200, {
+            "users": [{"id": i, "label": l} for i, l in users.items()],
+            "denied": [{k: d[k] for k in ("id", "name", "username", "count", "last")} for d in den],
+        })
+
+    def acl_id(self):
+        data = self.read_json()
+        try:
+            uid = int(str((data or {}).get("id", "")).strip())
+        except ValueError:
+            uid = 0
+        if not 0 < uid < 2 ** 52:
+            self.send_json(400, {"ok": False, "error": "ID non valido: serve il numero positivo dell'utente Telegram"})
+            return None, data
+        return uid, data
+
+    def acl_add(self):
+        uid, data = self.acl_id()
+        if uid is None:
+            return
+        label = " ".join(str(data.get("label", "")).split())[:40]
+        with lock:
+            if not label and uid in denied:
+                label = (denied[uid].get("name") or denied[uid].get("username") or "")[:40]
+            users = load_acl()
+            users[uid] = label
+            save_acl(users)
+        self.send_json(200, {"ok": True})
+
+    def acl_remove(self):
+        uid, _ = self.acl_id()
+        if uid is None:
+            return
+        with lock:
+            users = load_acl()
+            users.pop(uid, None)
+            save_acl(users)
+        self.send_json(200, {"ok": True})
+
     def plugin_toggle(self):
         """Abilita = scarica + abilita (anche per aggiornare). Disabilita = disabilita + elimina."""
         data = self.read_json()
@@ -640,11 +750,14 @@ class Handler(BaseHTTPRequestHandler):
                 mine = next((p for p in installed_plugins() if p["name"] == name), None)
                 clash = [p["name"] for p in installed_plugins()
                          if mine and p["enabled"] and p["name"] != name and p["command"] == mine["command"]]
-                if not mine or clash:
+                reserved = bool(mine and mine["command"] in RESERVED_COMMANDS)
+                if not mine or clash or reserved:
                     shutil.rmtree(plugin_dir, ignore_errors=True)
                     st.pop(name, None)
                     save_state(st)
-                    msg = f"Il comando /{mine['command']} è già usato da {clash[0]}" if clash else "Plugin non valido"
+                    msg = ("Plugin non valido" if not mine else
+                           f"Il comando /{mine['command']} è riservato all'app" if reserved else
+                           f"Il comando /{mine['command']} è già usato da {clash[0]}")
                     return self.send_json(409, {"ok": False, "error": msg})
                 st[name] = True
             else:
