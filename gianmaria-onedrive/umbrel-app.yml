@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-onedrive
 category: files
 name: OneDrive
-version: "1.1.0"
+version: "1.2.0"
 tagline: Sincronizza OneDrive su Umbrel
 description: >-
   Sincronizzazione bidirezionale tra OneDrive e le cartelle di Umbrel scelte,
@@ -20,4 +20,4 @@ defaultUsername: ""
 defaultPassword: ""
 submitter: Gianmaria Previtera
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store
-releaseNotes: Scelta delle cartelle OneDrive e delle destinazioni su Umbrel.
+releaseNotes: Sincronizzazione diretta con le cartelle della Home di Umbrel. Le cartelle vanno aggiunte di nuovo.

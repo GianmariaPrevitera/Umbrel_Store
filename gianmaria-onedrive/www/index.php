@@ -10,7 +10,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_SEC_FETCH_SITE'] ??
         $msg = 'URL non valido: copia tutto l’indirizzo della pagina bianca.';
     }
 }
-$map = '/conf/mappings.tsv';
+$map = '/conf/home.tsv';
 $rows = is_file($map) ? file($map, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
 function clean($p) {
     $p = trim(str_replace('\\', '/', $p), "/ \t\r\n");
@@ -46,13 +46,13 @@ $auth = is_file('/conf/auth_url') ? trim(file_get_contents('/conf/auth_url')) : 
 <?php if ($linked): ?>
 <p>✅ Account collegato.</p>
 <?php foreach ($rows as $i => $r): [$a, $b] = explode("\t", $r); ?>
-<form method="post"><?= htmlspecialchars("$a → $b/$a") ?> <button name="del" value="<?= $i ?>">Rimuovi</button></form>
+<form method="post"><?= htmlspecialchars("$a ↔ Home/$b") ?> <button name="del" value="<?= $i ?>">Rimuovi</button></form>
 <?php endforeach ?>
 <h2>Aggiungi cartella</h2>
 <form method="post">
 <label>Cartella OneDrive<input name="src" list="od" required placeholder="Documenti o Documenti/Lavoro"></label>
 <datalist id="od"><?php foreach (folders() as $f) echo '<option value="' . htmlspecialchars($f) . '">'; ?></datalist>
-<label>Cartella Umbrel di destinazione<input name="dst" list="um" required value="downloads/OneDrive"></label>
+<label>Cartella nella Home di Umbrel<input name="dst" list="um" required value="Documents"></label>
 <datalist id="um"><?php foreach (array_merge(glob('/umbrel/*', GLOB_ONLYDIR), glob('/umbrel/*/*', GLOB_ONLYDIR)) as $d) echo '<option value="' . htmlspecialchars(substr($d, 8)) . '">'; ?></datalist>
 <button>Aggiungi</button></form>
 <?php elseif ($auth): ?>
