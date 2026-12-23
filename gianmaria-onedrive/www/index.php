@@ -10,21 +10,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_SEC_FETCH_SITE'] ??
         $msg = 'URL non valido: copia tutto l’indirizzo della pagina bianca.';
     }
 }
-$map = '/conf/home.tsv';
-$rows = is_file($map) ? file($map, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
-function clean($p) {
-    $p = trim(str_replace('\\', '/', $p), "/ \t\r\n");
-    return preg_match('#[\t\r\n]|(^|/)\.\.?(/|$)#', $p) ? '' : $p;
-}
-$same = ($_SERVER['HTTP_SEC_FETCH_SITE'] ?? 'same-origin') === 'same-origin';
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && $same && isset($_POST['src'])) {
-    $src = clean($_POST['src']); $dst = clean($_POST['dst']);
-    if ($src && $dst) { $rows[] = "$src\t$dst"; file_put_contents($map, implode("\n", array_unique($rows)) . "\n"); }
-    else $msg = 'Percorso non valido.';
-}
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && $same && isset($_POST['del'])) {
-    array_splice($rows, (int)$_POST['del'], 1);
-    file_put_contents($map, $rows ? implode("\n", $rows) . "\n" : '');
+$list = '/conf/folders';
+$sel = is_file($list) ? file($list, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
+function valid($p) { return $p !== '' && $p[0] !== '.' && $p[0] !== '!' && !preg_match('#[/\\\\*\r\n]#', $p); }
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_SEC_FETCH_SITE'] ?? 'same-origin') === 'same-origin' && isset($_POST['save'])) {
+    $sel = array_values(array_filter((array)($_POST['f'] ?? []), fn($p) => is_string($p) && valid($p)));
+    file_put_contents($list, $sel ? implode("\n", $sel) . "\n" : '');
+    $msg = 'Salvato.';
 }
 function http($url, $opt) { return json_decode(@file_get_contents($url, false, stream_context_create(['http' => $opt])) ?: '', true); }
 function folders() {
@@ -44,17 +36,16 @@ $auth = is_file('/conf/auth_url') ? trim(file_get_contents('/conf/auth_url')) : 
 <h1>OneDrive</h1>
 <p><?= htmlspecialchars($msg) ?></p>
 <?php if ($linked): ?>
-<p>✅ Account collegato.</p>
-<?php foreach ($rows as $i => $r): [$a, $b] = explode("\t", $r); ?>
-<form method="post"><?= htmlspecialchars("$a ↔ Home/$b") ?> <button name="del" value="<?= $i ?>">Rimuovi</button></form>
-<?php endforeach ?>
-<h2>Aggiungi cartella</h2>
+<p>✅ Account collegato. Scegli le cartelle da sincronizzare.</p>
 <form method="post">
-<label>Cartella OneDrive<input name="src" list="od" required placeholder="Documenti o Documenti/Lavoro"></label>
-<datalist id="od"><?php foreach (folders() as $f) echo '<option value="' . htmlspecialchars($f) . '">'; ?></datalist>
-<label>Cartella nella Home di Umbrel<input name="dst" list="um" required value="Documents"></label>
-<datalist id="um"><?php foreach (array_merge(glob('/umbrel/*', GLOB_ONLYDIR), glob('/umbrel/*/*', GLOB_ONLYDIR)) as $d) echo '<option value="' . htmlspecialchars(substr($d, 8)) . '">'; ?></datalist>
-<button>Aggiungi</button></form>
+<?php
+$local = array_map('basename', glob('/Onedrive/*', GLOB_ONLYDIR));
+$all = array_filter(array_unique(array_merge($local, folders(), $sel)), 'valid');
+natcasesort($all);
+foreach ($all as $f): $h = htmlspecialchars($f); ?>
+<p><label><input type="checkbox" style="width:auto" name="f[]" value="<?= $h ?>" <?= in_array($f, $sel) ? 'checked' : '' ?>> <?= $h ?></label></p>
+<?php endforeach ?>
+<button name="save" value="1">Salva</button></form>
 <?php elseif ($auth): ?>
 <ol><li><a href="<?= htmlspecialchars($auth) ?>" target="_blank" rel="noopener">Accedi a Microsoft</a></li>
 <li>Quando compare la pagina bianca, copia l’indirizzo e incollalo qui.</li></ol>

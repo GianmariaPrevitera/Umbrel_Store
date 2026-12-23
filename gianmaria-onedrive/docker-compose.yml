@@ -13,7 +13,7 @@ services:
     volumes:
       - ${APP_DATA_DIR}/www:/www:ro
       - ${APP_DATA_DIR}/data/conf:/conf
-      - ${UMBREL_ROOT}/home:/umbrel:ro
+      - ${UMBREL_ROOT}/home:/Onedrive:ro
     command: php -S 0.0.0.0:8080 -t /www
 
   onedrive:
@@ -27,4 +27,4 @@ services:
     volumes:
       - ${APP_DATA_DIR}/scripts:/scripts:ro
       - ${APP_DATA_DIR}/data/conf:/conf
-      - ${UMBREL_ROOT}/home:/umbrel
+      - ${UMBREL_ROOT}/home:/Onedrive

@@ -7,27 +7,27 @@ until [ -s /conf/refresh_token ]; do
   sleep 5
 done
 
-declare -A PIDS
-trap 'kill ${PIDS[@]} 2>/dev/null; wait; exit' TERM INT
+# Un solo client sulla Home di Umbrel, limitato alle cartelle scelte (sync_list)
+C=/conf/s
+mkdir -p $C
+[ -s $C/refresh_token ] || cp /conf/refresh_token $C/
+echo 'skip_dotfiles = "true"' > $C/config
+PID=
+trap '[ -n "$PID" ] && kill $PID 2>/dev/null; wait; exit' TERM INT
 while true; do
-  declare -A WANT=()
-  while IFS=$'\t' read -r src dst; do
-    [ -n "$src" ] && [ -n "$dst" ] || continue
-    id=$(printf '%s\t%s' "$src" "$dst" | md5sum | cut -c1-12)
-    WANT[$id]=1
-    kill -0 "${PIDS[$id]:-0}" 2>/dev/null && [ -n "${PIDS[$id]}" ] && continue
-    c=/conf/h/$id
-    # il contenuto della cartella OneDrive va direttamente nella destinazione
-    mkdir -p "$c" "/umbrel/$dst" "$(dirname "$c/root/$src")" && ln -sfn "/umbrel/$dst" "$c/root/$src" || continue
-    [ -s $c/refresh_token ] || cp /conf/refresh_token $c/
-    $OD --confdir "$c" --syncdir "$c/root" --single-directory "$src" --monitor > "$c/log" 2>&1 &
-    PIDS[$id]=$!
-  done < <(cat /conf/home.tsv 2>/dev/null)
-  for id in "${!PIDS[@]}"; do
-    [ -n "${WANT[$id]}" ] || { kill "${PIDS[$id]}" 2>/dev/null; unset "PIDS[$id]"; }
-  done
-  for d in /conf/h/*/; do
-    [ -d "$d" ] && [ -z "${WANT[$(basename "$d")]}" ] && rm -rf "$d"
-  done
+  new=$(cat /conf/folders 2>/dev/null)
+  if [ -n "$PID" ] && { [ "$new" != "$cur" ] || ! kill -0 $PID 2>/dev/null; }; then
+    kill $PID 2>/dev/null; wait $PID; PID=
+  fi
+  cur=$new
+  # lista vuota = nessuna sincronizzazione (altrimenti il client prenderebbe tutto)
+  if [ -z "$PID" ] && [ -n "$cur" ]; then
+    sed 's#.*#/&/#' /conf/folders > $C/sync_list
+    extra=
+    cmp -s $C/sync_list $C/applied || extra="--resync --resync-auth"
+    cp $C/sync_list $C/applied
+    $OD --confdir $C --syncdir /Onedrive --monitor $extra > $C/log 2>&1 &
+    PID=$!
+  fi
   sleep 15 & wait $!
 done
