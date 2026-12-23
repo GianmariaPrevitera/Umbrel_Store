@@ -1,0 +1,23 @@
+manifestVersion: 1
+id: gianmaria-onedrive
+category: files
+name: OneDrive
+version: "1.1.0"
+tagline: Sincronizza OneDrive su Umbrel
+description: >-
+  Sincronizzazione bidirezionale tra OneDrive e le cartelle di Umbrel scelte,
+  con il client abraunegg/onedrive. Le eliminazioni si propagano in entrambi i versi.
+developer: Gianmaria Previtera
+website: https://github.com/GianmariaPrevitera/Umbrel_Store
+dependencies: []
+repo: https://github.com/GianmariaPrevitera/Umbrel_Store
+support: https://github.com/GianmariaPrevitera/Umbrel_Store/issues
+icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-onedrive/icon.svg
+port: 3961
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+submitter: Gianmaria Previtera
+submission: https://github.com/GianmariaPrevitera/Umbrel_Store
+releaseNotes: Scelta delle cartelle OneDrive e delle destinazioni su Umbrel.
