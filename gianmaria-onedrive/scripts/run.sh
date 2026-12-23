@@ -8,8 +8,8 @@ until [ -s /conf/refresh_token ]; do
 done
 
 # Un solo client sulla Home di Umbrel, limitato alle cartelle scelte (sync_list)
-C=/conf/s
-mkdir -p $C
+C=/conf/t
+mkdir -p $C/root
 [ -s $C/refresh_token ] || cp /conf/refresh_token $C/
 echo 'skip_dotfiles = "true"' > $C/config
 PID=
@@ -23,10 +23,17 @@ while true; do
   # lista vuota = nessuna sincronizzazione (altrimenti il client prenderebbe tutto)
   if [ -z "$PID" ] && [ -n "$cur" ]; then
     sed 's#.*#/&/#' /conf/folders > $C/sync_list
+    # collegamenti: nome OneDrive -> cartella Umbrel
+    find $C/root -maxdepth 1 -type l -delete
+    while IFS= read -r f; do
+      d=$f
+      [ "$f" = Documenti ] && d=Documents
+      mkdir -p "/Onedrive/$d" && ln -sfn "/Onedrive/$d" "$C/root/$f"
+    done < /conf/folders
     extra=
     cmp -s $C/sync_list $C/applied || extra="--resync --resync-auth"
     cp $C/sync_list $C/applied
-    $OD --confdir $C --syncdir /Onedrive --monitor $extra > $C/log 2>&1 &
+    $OD --confdir $C --syncdir $C/root --monitor $extra > $C/log 2>&1 &
     PID=$!
   fi
   sleep 15 & wait $!

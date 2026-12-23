@@ -39,11 +39,11 @@ $auth = is_file('/conf/auth_url') ? trim(file_get_contents('/conf/auth_url')) : 
 <p>✅ Account collegato. Scegli le cartelle da sincronizzare.</p>
 <form method="post">
 <?php
-$local = array_map('basename', glob('/Onedrive/*', GLOB_ONLYDIR));
+$local = array_map(fn($d) => basename($d) === 'Documents' ? 'Documenti' : basename($d), glob('/Onedrive/*', GLOB_ONLYDIR));
 $all = array_filter(array_unique(array_merge($local, folders(), $sel)), 'valid');
 natcasesort($all);
 foreach ($all as $f): $h = htmlspecialchars($f); ?>
-<p><label><input type="checkbox" style="width:auto" name="f[]" value="<?= $h ?>" <?= in_array($f, $sel) ? 'checked' : '' ?>> <?= $h ?></label></p>
+<p><label><input type="checkbox" style="width:auto" name="f[]" value="<?= $h ?>" <?= in_array($f, $sel) ? 'checked' : '' ?>> <?= $h ?><?= $f === 'Documenti' ? ' (Documents su Umbrel)' : '' ?></label></p>
 <?php endforeach ?>
 <button name="save" value="1">Salva</button></form>
 <?php elseif ($auth): ?>
