@@ -10,6 +10,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_SERVER['HTTP_SEC_FETCH_SITE'] ??
         $msg = 'URL non valido: copia tutto l’indirizzo della pagina bianca.';
     }
 }
+$auth = is_file('/conf/auth_url') ? trim(file_get_contents('/conf/auth_url')) : '';
 ?><!doctype html><html lang="it"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OneDrive</title>
