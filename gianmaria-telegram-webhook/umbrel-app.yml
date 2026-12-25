@@ -4,7 +4,7 @@ name: Telegram Webhook
 tagline: Webhook per il tuo bot Telegram, con elenco degli endpoint
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-telegram-webhook/icon.svg
 category: networking
-version: "1.6.0"
+version: "1.7.0"
 port: 4002
 description: >-
   Riceve gli aggiornamenti del tuo bot Telegram tramite webhook e, per ora, ripete
@@ -26,7 +26,7 @@ repo: https://github.com/GianmariaPrevitera/Umbrel_Store
 support: https://github.com/GianmariaPrevitera/Umbrel_Store/issues
 gallery: []
 releaseNotes: >-
-  ACL: solo gli utenti Telegram autorizzati (per ID numerico) possono usare il bot e i pulsanti; comando /id per scoprire il proprio ID.
+  Plugin: conversazioni, foto e file, promemoria, post dei canali e ricerche inline; invio dall'esterno con chiave API; plugin eseguiti in processi separati con timeout, limite di frequenza e deduplica.
 dependencies: []
 path: ""
 defaultUsername: ""

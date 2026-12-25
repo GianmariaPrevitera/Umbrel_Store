@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Webhook Telegram "pappagallo" per umbrelOS (solo libreria standard)."""
-import importlib.util
+import collections
 import io
 import json
 import os
 import re
 import shutil
 import secrets
+import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -65,23 +67,8 @@ def delete_config():
 
 
 # ---------- Telegram ----------
-def tg(token, method, payload=None, timeout=15):
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/{method}",
-        data=json.dumps(payload or {}).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        try:
-            return json.load(e)
-        except ValueError:
-            return {"ok": False, "description": f"HTTP {e.code}"}
-    except Exception as e:  # rete, timeout...
-        return {"ok": False, "description": str(e)}
-
+from plugin_api import (RESULT_PREFIX, locked_json, pending_take, pop_due_schedules, purge_plugin,  # noqa: E402
+                        tg)
 
 
 # ---------- gestione plugin ----------
@@ -303,140 +290,99 @@ def find_plugin(cmd):
     return None
 
 
-ALLOWED_UPDATES = ["message", "edited_message", "callback_query"]
+ALLOWED_UPDATES = ["message", "edited_message", "callback_query", "my_chat_member",
+                   "channel_post", "edited_channel_post", "inline_query"]
+PLUGIN_TIMEOUT = 30            # secondi: oltre, il processo del plugin viene terminato
+MAX_PLUGIN_PROCS = 4           # plugin in esecuzione contemporaneamente
+RATE_WINDOW, RATE_MAX = 10, 10  # al massimo 10 eventi ogni 10 secondi per chat
+RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.py")
+RESERVED_COMMANDS = {"id", "annulla"}  # comandi dell'app, non assegnabili ai plugin
+
+_slots = threading.BoundedSemaphore(MAX_PLUGIN_PROCS)
+_rl = threading.Lock()          # protegge _hits e _seen (separato da `lock`, che può restare occupato a lungo)
+_hits = {}
+_seen = collections.OrderedDict()
+_hook_cache = {}
+blocked = set()                 # chat private che hanno bloccato il bot (solo in memoria)
 
 
-def load_plugin_module(plugin):
+# ---------- esecuzione dei plugin ----------
+def hook_defined(plugin, hook):
+    """True se plugin.py definisce `def <hook>(...)` (senza eseguirlo)."""
     path = os.path.join(PLUGINS_DIR, plugin["name"], "plugin.py")
-    spec = importlib.util.spec_from_file_location("plugin_" + plugin["name"].replace("-", "_"), path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-class Ctx:
-    """Oggetto passato ai plugin: run(ctx) per i comandi, on_callback(ctx) per i clic sui pulsanti."""
-
-    def __init__(self, token, chat_id, plugin, args, msg, callback=None):
-        self._token = token
-        self._command = plugin["command"]
-        self.chat_id, self.args, self.message = chat_id, args, msg
-        self.callback = callback  # None se non è un clic su un pulsante
-        self.data = callback["data"] if callback else ""
-        self.answered = False
-        self.data_dir = os.path.join(PLUGINS_DATA, plugin["name"])
-        os.makedirs(self.data_dir, exist_ok=True)
-
-    # --- pulsanti ---
-    def button(self, text, data=None, url=None):
-        """Pulsante inline: con `data` il clic arriva a on_callback del plugin, con `url` apre un link."""
-        b = {"text": str(text)}
-        if url:
-            b["url"] = str(url)
-        else:
-            cd = f"{self._command}:{'' if data is None else data}"
-            if len(cd.encode()) > 64:
-                raise ValueError("i dati del pulsante superano i 64 byte consentiti da Telegram")
-            b["callback_data"] = cd
-        return b
-
-    @staticmethod
-    def _markup(buttons):
-        if not buttons:
-            return None
-        rows = [buttons] if all(isinstance(b, dict) for b in buttons) else buttons
-        return {"inline_keyboard": rows}
-
-    def _call(self, method, payload):
-        res = tg(self._token, method, payload)
-        if not res.get("ok"):
-            print(f"ERRORE {method}: {res.get('description')}", flush=True)
-        return res
-
-    def _target(self, message_id):
-        mid = message_id or (self.callback or {}).get("message_id")
-        if not mid:
-            raise ValueError("message_id mancante")
-        return {"chat_id": self.chat_id, "message_id": mid}
-
-    # --- messaggi ---
-    def send(self, text, buttons=None, parse_mode=None):
-        payload = {"chat_id": self.chat_id, "text": str(text)[:4000]}
-        if parse_mode:
-            payload["parse_mode"] = parse_mode
-        if buttons:
-            payload["reply_markup"] = self._markup(buttons)
-        return self._call("sendMessage", payload)
-
-    def edit(self, text, buttons=None, message_id=None, parse_mode=None):
-        """Modifica il testo di un messaggio (di default quello del pulsante cliccato).
-        Se non passi `buttons`, la tastiera viene tolta."""
-        payload = dict(self._target(message_id), text=str(text)[:4000])
-        if parse_mode:
-            payload["parse_mode"] = parse_mode
-        if buttons:
-            payload["reply_markup"] = self._markup(buttons)
-        return self._call("editMessageText", payload)
-
-    def edit_buttons(self, buttons, message_id=None):
-        """Cambia solo i pulsanti di un messaggio (senza `buttons` li toglie)."""
-        payload = dict(self._target(message_id), reply_markup=self._markup(buttons) or {"inline_keyboard": []})
-        return self._call("editMessageReplyMarkup", payload)
-
-    def answer(self, text=None, alert=False):
-        """Conferma il clic: toglie l'icona di caricamento dal pulsante (con `text` mostra un avviso)."""
-        if not self.callback or self.answered:
-            return {"ok": False, "description": "nessun clic da confermare"}
-        self.answered = True
-        payload = {"callback_query_id": self.callback["id"]}
-        if text:
-            payload.update(text=str(text)[:200], show_alert=bool(alert))
-        return self._call("answerCallbackQuery", payload)
-
-
-def run_plugin(plugin, token, chat_id, args, msg):
-    mod = load_plugin_module(plugin)
-    ctx = Ctx(token, chat_id, plugin, args, msg)
-    out = mod.run(ctx)
-    if isinstance(out, str) and out:
-        return ctx.send(out)
-    return {"ok": True}
-
-
-def handle_callback(token, cq):
-    """Clic su un pulsante: i dati sono 'comando:dati' e vanno a on_callback(ctx) del plugin abilitato."""
-    cmd, sep, payload = (cq.get("data") or "").partition(":")
-    plugin = find_plugin(cmd) if sep else None
-    msg = cq.get("message") or {}
-    ctx = None
     try:
-        if plugin:
-            mod = load_plugin_module(plugin)
-            if hasattr(mod, "on_callback"):
-                callback = {
-                    "id": cq.get("id"), "data": payload, "raw": cq.get("data"), "from": cq.get("from"),
-                    "chat_id": (msg.get("chat") or {}).get("id"), "message_id": msg.get("message_id"),
-                }
-                ctx = Ctx(token, callback["chat_id"], plugin, "", msg, callback)
-                out = mod.on_callback(ctx)
-                if isinstance(out, str) and out:
-                    ctx.edit(out)
-                print(f"Pulsante gestito dal plugin {plugin['name']}", flush=True)
-    except Exception:
-        print(f"ERRORE plugin (pulsante {cq.get('data')}):\n{traceback.format_exc()}", flush=True)
-        if ctx:
-            ctx.answer("Errore nel plugin", alert=True)
-    # Telegram deve sempre ricevere la risposta, altrimenti il pulsante resta in caricamento
-    if cq.get("id") and not (ctx and ctx.answered):
-        ans = {"callback_query_id": cq["id"]}
-        if ctx is None:
-            ans["text"] = "Azione non più disponibile"
-        tg(token, "answerCallbackQuery", ans)
+        key = (path, os.path.getmtime(path))
+        if key not in _hook_cache:
+            if len(_hook_cache) > 200:
+                _hook_cache.clear()
+            with open(path, encoding="utf-8") as f:
+                _hook_cache[key] = set(re.findall(r"^def (\w+)\s*\(", f.read(), re.M))
+        return hook in _hook_cache[key]
+    except OSError:
+        return False
+
+
+def plugin_by_name(name):
+    return next((p for p in installed_plugins() if p["name"] == name and p["enabled"]), None)
+
+
+def invoke(plugin, hook, token, **info):
+    """Esegue un hook del plugin in un processo separato, terminato dopo PLUGIN_TIMEOUT secondi."""
+    job = dict(info, token=token, hook=hook, plugin={"name": plugin["name"], "command": plugin["command"]})
+    if not _slots.acquire(timeout=60):
+        print(f"ERRORE plugin {plugin['name']}: troppi plugin in esecuzione", flush=True)
+        return {"ok": False, "busy": True, "answered": False}
+    try:
+        proc = subprocess.run([sys.executable, "-u", RUNNER], input=json.dumps(job).encode(),
+                              capture_output=True, timeout=PLUGIN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"ERRORE plugin {plugin['name']}: oltre {PLUGIN_TIMEOUT}s, terminato", flush=True)
+        return {"ok": False, "timeout": True, "answered": False}
+    except Exception as e:
+        print(f"ERRORE plugin {plugin['name']}: {e}", flush=True)
+        return {"ok": False, "answered": False}
+    finally:
+        _slots.release()
+    result = {"ok": False, "answered": False}
+    for line in proc.stdout.decode(errors="replace").splitlines():
+        if line.startswith(RESULT_PREFIX):
+            try:
+                result = json.loads(line[len(RESULT_PREFIX):])
+            except ValueError:
+                pass
+        elif line.strip():
+            print(f"[{plugin['name']}] {line}", flush=True)
+    if proc.stderr:
+        print(f"[{plugin['name']}] " + proc.stderr.decode(errors="replace")[-1500:], flush=True)
+    return result
+
+
+def say(token, chat_id, thread_id, text):
+    payload = {"chat_id": chat_id, "text": text}
+    if thread_id:
+        payload["message_thread_id"] = thread_id
+    return tg(token, "sendMessage", payload)
+
+
+def report(token, chat_id, thread_id, plugin, res, label):
+    """Aggiorna lo stato mostrato nella pagina e avvisa la chat se il plugin è fallito."""
+    if res.get("ok"):
+        last["send_error"] = None
+        return
+    if res.get("timeout"):
+        text = f"⏱ Il plugin {label} non ha risposto in tempo."
+    elif res.get("busy"):
+        text = "⏳ Troppe richieste in corso, riprova tra poco."
+    else:
+        text = f"⚠️ Errore nel plugin {label}."
+    last["send_error"] = text
+    if chat_id is not None:
+        say(token, chat_id, thread_id, text)
 
 
 # ---------- ACL (elenco utenti autorizzati, per ID numerico) ----------
 ACL_PATH = os.path.join(DATA_DIR, "acl.json")
-RESERVED_COMMANDS = {"id"}  # comandi dell'app, non assegnabili ai plugin
+CHATS_PATH = os.path.join(DATA_DIR, "chats.json")
 denied = {}  # ID -> ultimi accessi negati (solo in memoria, max 20)
 
 
@@ -459,6 +405,25 @@ def save_acl(users):
     os.replace(tmp, ACL_PATH)
 
 
+def load_chats():
+    """Gruppi e canali in cui il bot è stato aggiunto da un utente autorizzato: {id: {title, type, by}}."""
+    try:
+        with open(CHATS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_chats(chats):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = CHATS_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(chats, f)
+    os.replace(tmp, CHATS_PATH)
+
+
 def note_denied(user):
     uid = user.get("id")
     if not isinstance(uid, int):
@@ -472,11 +437,197 @@ def note_denied(user):
             denied.pop(min(denied, key=lambda k: denied[k]["ts"]))
 
 
+# ---------- robustezza: limite di frequenza e aggiornamenti duplicati ----------
+def rate_ok(key):
+    """False se la chat ha superato RATE_MAX eventi negli ultimi RATE_WINDOW secondi."""
+    now = time.time()
+    with _rl:
+        q = _hits.setdefault(key, collections.deque())
+        while q and now - q[0] > RATE_WINDOW:
+            q.popleft()
+        if len(_hits) > 2000:
+            for k in [k for k, v in _hits.items() if not v]:
+                del _hits[k]
+        if len(q) >= RATE_MAX:
+            return False
+        q.append(now)
+        return True
+
+
+def seen_before(update_id):
+    """True se questo update_id è già stato elaborato (Telegram a volte lo rimanda)."""
+    if not isinstance(update_id, int):
+        return False
+    with _rl:
+        if update_id in _seen:
+            return True
+        _seen[update_id] = True
+        while len(_seen) > 2000:
+            _seen.popitem(last=False)
+    return False
+
+
+# ---------- smistamento degli aggiornamenti ----------
+def thread_of(msg):
+    return msg.get("message_thread_id") if msg.get("is_topic_message") else None
+
+
+def parrot(token, msg):
+    """Pappagallo: ripete il messaggio ricevuto."""
+    chat_id = msg["chat"]["id"]
+    thread = thread_of(msg)
+    text = msg.get("text") or ""
+    if text:
+        res = say(token, chat_id, thread, text)
+    else:  # foto, vocali, sticker...: li rimanda uguali
+        payload = {"chat_id": chat_id, "from_chat_id": chat_id, "message_id": msg["message_id"]}
+        if thread:
+            payload["message_thread_id"] = thread
+        res = tg(token, "copyMessage", payload)
+    if res.get("ok"):
+        last["send_error"] = None
+        print(f"Risposta inviata alla chat {chat_id}", flush=True)
+    else:
+        last["send_error"] = str(res.get("description"))
+        print(f"ERRORE invio alla chat {chat_id}: {last['send_error']}", flush=True)
+
+
+def handle_message(token, update, user):
+    msg = update.get("message") or update.get("edited_message") or {}
+    edited = "edited_message" in update
+    chat_id, uid, thread = msg["chat"]["id"], user["id"], thread_of(msg)
+    text = msg.get("text") or ""
+    if text.startswith("/") and not edited:
+        parts = text.split(None, 1)
+        cmd = parts[0][1:].split("@")[0].lower()
+        if cmd == "annulla":
+            had = pending_take(chat_id, uid)
+            say(token, chat_id, thread, "↩️ Operazione annullata." if had else "Nessuna operazione in corso.")
+            return
+        plugin = find_plugin(cmd)
+        if plugin and hook_defined(plugin, "run"):
+            pending_take(chat_id, uid)  # un comando interrompe la conversazione in corso
+            res = invoke(plugin, "run", token, chat_id=chat_id, thread_id=thread, user=user,
+                         args=parts[1] if len(parts) > 1 else "", message=msg)
+            return report(token, chat_id, thread, plugin, res, "/" + cmd)
+    if not edited:
+        pend = pending_take(chat_id, uid)  # conversazione avviata da un plugin con ctx.ask()
+        if pend:
+            plugin = plugin_by_name(pend.get("plugin"))
+            if plugin and hook_defined(plugin, "on_message"):
+                res = invoke(plugin, "on_message", token, chat_id=chat_id, thread_id=thread, user=user,
+                             message=msg, state=pend.get("state"))
+                return report(token, chat_id, thread, plugin, res, "/" + plugin["command"])
+    parrot(token, msg)
+
+
+def handle_callback(token, cq):
+    """Clic su un pulsante: i dati sono 'comando:dati' e vanno a on_callback(ctx) del plugin abilitato."""
+    cmd, sep, payload = (cq.get("data") or "").partition(":")
+    plugin = find_plugin(cmd) if sep else None
+    msg = cq.get("message") or {}
+    res = None
+    if plugin and hook_defined(plugin, "on_callback"):
+        chat_id = (msg.get("chat") or {}).get("id")
+        res = invoke(plugin, "on_callback", token, chat_id=chat_id, thread_id=thread_of(msg),
+                     user=cq.get("from"), message=msg, callback={
+                         "id": cq.get("id"), "data": payload, "raw": cq.get("data"), "from": cq.get("from"),
+                         "chat_id": chat_id, "message_id": msg.get("message_id"),
+                         "inline_message_id": cq.get("inline_message_id")})
+        print(f"Pulsante gestito dal plugin {plugin['name']}", flush=True)
+    # Telegram deve sempre ricevere la risposta, altrimenti il pulsante resta in caricamento
+    if cq.get("id") and not (res and res.get("answered")):
+        ans = {"callback_query_id": cq["id"]}
+        if res is None:
+            ans["text"] = "Azione non più disponibile"
+        elif not res.get("ok"):
+            ans.update(text="Il plugin non ha risposto in tempo" if res.get("timeout") else "Errore nel plugin",
+                       show_alert=True)
+        tg(token, "answerCallbackQuery", ans)
+
+
+def handle_inline(token, iq):
+    """Ricerca inline (@bot comando testo): va a on_inline(ctx) del plugin con quel comando."""
+    user = iq.get("from") or {}
+    uid = user.get("id")
+
+    def empty():
+        tg(token, "answerInlineQuery", {"inline_query_id": iq["id"], "results": [], "cache_time": 0,
+                                        "is_personal": True})
+
+    if not (isinstance(uid, int) and uid in load_acl()):
+        note_denied(user)
+        return empty()
+    if not rate_ok(uid):
+        return empty()
+    cmd, _, rest = (iq.get("query") or "").strip().partition(" ")
+    plugin = find_plugin(cmd.lstrip("/").lower()) if cmd else None
+    if not (plugin and hook_defined(plugin, "on_inline")):
+        return empty()
+    res = invoke(plugin, "on_inline", token, user=user, query=rest.strip(), inline_query_id=iq["id"])
+    if not res.get("answered"):
+        empty()
+
+
+def handle_channel_post(token, post):
+    """Post di un canale: solo se il bot è stato aggiunto da un utente autorizzato."""
+    chat = post.get("chat") or {}
+    cid = chat.get("id")
+    if str(cid) not in load_chats() or not rate_ok(cid):
+        return
+    for plugin in installed_plugins():
+        if plugin["enabled"] and hook_defined(plugin, "on_channel_post"):
+            res = invoke(plugin, "on_channel_post", token, chat_id=cid, message=post)
+            if not res.get("ok"):
+                print(f"ERRORE plugin {plugin['name']} (post del canale {cid})", flush=True)
+
+
+def handle_my_chat_member(token, ev):
+    """Il bot è stato aggiunto/tolto da una chat, o un utente lo ha bloccato/sbloccato."""
+    chat, user = ev.get("chat") or {}, ev.get("from") or {}
+    cid, status = chat.get("id"), (ev.get("new_chat_member") or {}).get("status")
+    if chat.get("type") == "private":
+        if status == "kicked":
+            blocked.add(cid)
+            print(f"Il bot è stato bloccato dall'utente {cid}", flush=True)
+        elif status == "member":
+            blocked.discard(cid)
+        return
+    with lock:
+        chats = load_chats()
+        if status in ("member", "administrator"):
+            if user.get("id") in load_acl():
+                chats[str(cid)] = {"title": chat.get("title") or "", "type": chat.get("type") or "",
+                                   "by": user.get("id")}
+                save_chats(chats)
+                print(f"Bot aggiunto a {chat.get('type')} {cid} da {user.get('id')}", flush=True)
+                return
+            print(f"Bot aggiunto a {cid} da un utente non autorizzato ({user.get('id')}): esco", flush=True)
+            tg(token, "leaveChat", {"chat_id": cid})
+        elif status in ("left", "kicked") and chats.pop(str(cid), None) is not None:
+            save_chats(chats)
+            print(f"Bot rimosso da {cid}", flush=True)
+
+
 def handle_update(token, update):
+    if update.get("my_chat_member"):
+        return handle_my_chat_member(token, update["my_chat_member"])
+    post = update.get("channel_post") or update.get("edited_channel_post")
+    if post:
+        return handle_channel_post(token, post)
+    if update.get("inline_query"):
+        return handle_inline(token, update["inline_query"])
+
     cq = update.get("callback_query")
     msg = update.get("message") or update.get("edited_message") or {}
     user = (cq or msg).get("from") or {}
     uid = user.get("id")
+    chat_id = ((cq or {}).get("message") or msg).get("chat", {}).get("id", uid)
+    if not rate_ok(chat_id):  # troppi eventi ravvicinati dalla stessa chat
+        print(f"Limite di frequenza superato dalla chat {chat_id}", flush=True)
+        if cq and cq.get("id"):
+            tg(token, "answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Troppo veloce, riprova tra poco"})
+        return
     allowed = isinstance(uid, int) and uid in load_acl()
 
     # /id è sempre disponibile: serve a scoprire il proprio ID da far autorizzare
@@ -500,11 +651,35 @@ def handle_update(token, update):
 
     if cq:
         return handle_callback(token, cq)
-    parrot(token, update)
+    handle_message(token, update, user)
+
+
+# ---------- messaggi programmati ----------
+def run_schedule(item):
+    cfg = load_config()
+    plugin = plugin_by_name(item["plugin"])
+    if not (cfg and plugin and hook_defined(plugin, "on_schedule")):
+        return
+    if item.get("user_id") not in load_acl() or item["chat_id"] in blocked:
+        print(f"Messaggio programmato {item['id']} scartato (utente non autorizzato o chat bloccata)", flush=True)
+        return
+    res = invoke(plugin, "on_schedule", cfg["token"], chat_id=item["chat_id"], thread_id=item.get("thread_id"),
+                 user={"id": item["user_id"]}, schedule={"id": item["id"], "data": item.get("data")})
+    report(cfg["token"], item["chat_id"], item.get("thread_id"), plugin, res, "/" + plugin["command"])
+
+
+def scheduler_loop():
+    while True:
+        time.sleep(5)
+        try:
+            for item in pop_due_schedules():
+                threading.Thread(target=run_schedule, args=(item,), daemon=True).start()
+        except Exception:
+            print("ERRORE scheduler:\n" + traceback.format_exc(), flush=True)
 
 
 def sync_webhook():
-    """Se il webhook già registrato non riceve i clic sui pulsanti, aggiorna allowed_updates."""
+    """Se il webhook già registrato non riceve tutti i tipi di aggiornamento, aggiorna allowed_updates."""
     cfg = load_config()
     if not cfg:
         return
@@ -515,7 +690,7 @@ def sync_webhook():
     res = tg(cfg["token"], "setWebhook", {
         "url": cfg["webhook_url"], "secret_token": cfg["secret"], "allowed_updates": ALLOWED_UPDATES,
     })
-    print("Webhook aggiornato per ricevere i pulsanti" if res.get("ok")
+    print("Webhook aggiornato per ricevere i nuovi tipi di aggiornamento" if res.get("ok")
           else "ERRORE aggiornamento webhook: " + str(res.get("description")), flush=True)
 
 
@@ -524,44 +699,27 @@ def startup_sync():
     sync_commands()
 
 
-def parrot(token, update):
-    """Pappagallo: ripete il messaggio ricevuto."""
-    msg = update.get("message") or update.get("edited_message")
-    if not msg:
-        return
-    chat_id = msg["chat"]["id"]
-    text = msg.get("text") or ""
-    if text.startswith("/"):
-        parts = text.split(None, 1)
-        cmd = parts[0][1:].split("@")[0].lower()
-        plugin = find_plugin(cmd)
-        if plugin:
-            try:
-                res = run_plugin(plugin, token, chat_id, parts[1] if len(parts) > 1 else "", msg)
-            except Exception:
-                print(f"ERRORE plugin {plugin['name']}:\n{traceback.format_exc()}", flush=True)
-                res = tg(token, "sendMessage", {"chat_id": chat_id, "text": f"Errore nel plugin /{cmd}"})
-            if res.get("ok"):
-                last["send_error"] = None
-                print(f"Plugin {plugin['name']} eseguito per la chat {chat_id}", flush=True)
-            else:
-                last["send_error"] = str(res.get("description"))
-                print(f"ERRORE invio plugin {plugin['name']}: {last['send_error']}", flush=True)
-            return
-    if text:
-        res = tg(token, "sendMessage", {"chat_id": chat_id, "text": text})
-    else:  # foto, vocali, sticker...: li rimanda uguali
-        res = tg(token, "copyMessage", {
-            "chat_id": chat_id,
-            "from_chat_id": chat_id,
-            "message_id": msg["message_id"],
-        })
-    if res.get("ok"):
-        last["send_error"] = None
-        print(f"Risposta inviata alla chat {chat_id}", flush=True)
-    else:
-        last["send_error"] = str(res.get("description"))
-        print(f"ERRORE invio alla chat {chat_id}: {last['send_error']}", flush=True)
+# ---------- chiave API per l'invio dall'esterno ----------
+API_KEY_PATH = os.path.join(DATA_DIR, "api_key")
+
+
+def get_api_key(create=False, regenerate=False):
+    if not regenerate:
+        try:
+            with open(API_KEY_PATH, encoding="utf-8") as f:
+                key = f.read().strip()
+            if key:
+                return key
+        except OSError:
+            pass
+    if not (create or regenerate):
+        return None
+    os.makedirs(DATA_DIR, exist_ok=True)
+    key = secrets.token_urlsafe(32)
+    fd = os.open(API_KEY_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(key)
+    return key
 
 
 # ---------- HTTP ----------
@@ -608,6 +766,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.plugins_list("refresh=1" in self.path)
         if path == "/api/acl":
             return self.acl_list()
+        if path == "/api/apikey":
+            cfg = load_config()
+            return self.send_json(200, {
+                "key": get_api_key(create=True),
+                "url": f"{cfg['public_url']}{PUBLIC_PREFIX}/send" if cfg else None})
         if path == "/healthz":
             return self.send(200, "ok")
         self.send(404, "Not found")
@@ -639,12 +802,16 @@ class Handler(BaseHTTPRequestHandler):
         "/api/plugins/toggle": "plugin_toggle",
         "/api/acl/add": "acl_add",
         "/api/acl/remove": "acl_remove",
+        "/api/chats/leave": "chat_leave",
+        "/api/apikey/regenerate": "apikey_regenerate",
     }
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         if path == HOOK_PATH:
             return self.webhook()
+        if path == "/send":
+            return self.api_send()
         handler = self.POST_ROUTES.get(path)
         if handler:
             # difesa CSRF: solo richieste JSON (non inviabili da un form cross-site)
@@ -666,7 +833,7 @@ class Handler(BaseHTTPRequestHandler):
         last["received"] = time.strftime("%Y-%m-%d %H:%M:%S")
         print("Aggiornamento ricevuto da Telegram", flush=True)
         self.send(200, "ok")  # risposta subito: Telegram non deve riprovare
-        if isinstance(update, dict):
+        if isinstance(update, dict) and not seen_before(update.get("update_id")):
             threading.Thread(target=handle_update, args=(cfg["token"], update), daemon=True).start()
 
     def plugins_list(self, force=False):
@@ -694,8 +861,9 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             den = sorted((dict(d) for d in denied.values() if d["id"] not in users), key=lambda d: -d["ts"])
         self.send_json(200, {
-            "users": [{"id": i, "label": l} for i, l in users.items()],
+            "users": [{"id": i, "label": l, "blocked": i in blocked} for i, l in users.items()],
             "denied": [{k: d[k] for k in ("id", "name", "username", "count", "last")} for d in den],
+            "chats": [dict(id=int(k), **v) for k, v in load_chats().items()],
         })
 
     def acl_id(self):
@@ -732,6 +900,65 @@ class Handler(BaseHTTPRequestHandler):
             save_acl(users)
         self.send_json(200, {"ok": True})
 
+    def chat_leave(self):
+        data = self.read_json()
+        try:
+            cid = int(str((data or {}).get("id", "")).strip())
+        except ValueError:
+            return self.send_json(400, {"ok": False, "error": "ID non valido"})
+        cfg = load_config()
+        with lock:
+            chats = load_chats()
+            if chats.pop(str(cid), None) is not None:
+                save_chats(chats)
+        if cfg:
+            tg(cfg["token"], "leaveChat", {"chat_id": cid})
+        self.send_json(200, {"ok": True})
+
+    def apikey_regenerate(self):
+        get_api_key(regenerate=True)
+        self.send_json(200, {"ok": True})
+
+    def api_send(self):
+        """POST /send: fa scrivere il bot agli utenti autorizzati (per script e automazioni).
+        Autenticazione con la chiave API: Authorization: Bearer <chiave> oppure X-Api-Key."""
+        key = get_api_key()
+        auth = self.headers.get("Authorization") or ""
+        got = auth[7:] if auth.lower().startswith("bearer ") else (self.headers.get("X-Api-Key") or "")
+        if not key or not secrets.compare_digest(got.encode(), key.encode()):
+            return self.send_json(401, {"ok": False, "error": "Chiave API mancante o errata"})
+        cfg = load_config()
+        if not cfg:
+            return self.send_json(503, {"ok": False, "error": "Webhook non registrato"})
+        if not rate_ok("api_send"):
+            return self.send_json(429, {"ok": False, "error": "Troppe richieste"})
+        data = self.read_json()
+        text = data.get("text") if isinstance(data, dict) else None
+        if not isinstance(text, str) or not 0 < len(text) <= 4096:
+            return self.send_json(400, {"ok": False, "error": "Serve \"text\" (1-4096 caratteri)"})
+        users = load_acl()
+        try:
+            targets = [int(data["chat_id"])] if data.get("chat_id") is not None else list(users)
+        except (TypeError, ValueError):
+            return self.send_json(400, {"ok": False, "error": "chat_id non valido"})
+        if any(t not in users for t in targets):
+            return self.send_json(403, {"ok": False, "error": "chat_id non autorizzato: solo utenti dell'ACL"})
+        if not targets:
+            return self.send_json(409, {"ok": False, "error": "Nessun utente autorizzato"})
+        payload = {"text": text}
+        if data.get("parse_mode") in ("HTML", "MarkdownV2"):
+            payload["parse_mode"] = data["parse_mode"]
+        if data.get("silent") is True:
+            payload["disable_notification"] = True
+        sent, failed = [], {}
+        for t in targets:
+            res = tg(cfg["token"], "sendMessage", dict(payload, chat_id=t))
+            if res.get("ok"):
+                sent.append(t)
+            else:
+                failed[str(t)] = str(res.get("description"))
+        self.send_json(200 if sent else 502, {"ok": bool(sent), "sent": sent, "failed": failed})
+
     def plugin_toggle(self):
         """Abilita = scarica + abilita (anche per aggiornare). Disabilita = disabilita + elimina."""
         data = self.read_json()
@@ -763,6 +990,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 st.pop(name, None)
                 shutil.rmtree(plugin_dir, ignore_errors=True)
+                purge_plugin(name)
             save_state(st)
             warn = sync_commands()
         if warn:
@@ -815,5 +1043,6 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     os.makedirs(DATA_DIR, exist_ok=True)
     threading.Thread(target=startup_sync, daemon=True).start()
+    threading.Thread(target=scheduler_loop, daemon=True).start()
     print("In ascolto sulla porta 8080", flush=True)
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

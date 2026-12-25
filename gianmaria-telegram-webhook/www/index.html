@@ -36,7 +36,7 @@
         <h3 class="card-title">Accesso (ACL)</h3>
         <div class="card-actions"><button id="aclreload" class="btn btn-sm">Aggiorna</button></div>
       </div>
-      <div class="card-body border-bottom text-secondary">Solo gli utenti in elenco possono usare il bot e i suoi pulsanti: tutti gli altri vengono ignorati. Per conoscere il proprio ID, un utente scrive <code>/id</code> al bot (risponde a chiunque).</div>
+      <div class="card-body border-bottom text-secondary">Solo gli utenti in elenco possono usare il bot e i suoi pulsanti: tutti gli altri vengono ignorati. Per conoscere il proprio ID, un utente scrive <code>/id</code> al bot (risponde a chiunque). Se qualcuno non autorizzato aggiunge il bot a un gruppo o a un canale, il bot esce da solo.</div>
       <div id="aclwarn" class="d-none"></div>
       <div class="table-responsive">
         <table class="table table-vcenter card-table">
@@ -57,6 +57,28 @@
           <thead><tr><th>ID utente</th><th>Nome</th><th>Tentativi</th><th>Ultimo</th><th></th></tr></thead>
           <tbody id="denied"></tbody>
         </table>
+      </div>
+      <div class="card-header border-top"><h3 class="card-title">Gruppi e canali</h3></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>ID chat</th><th>Nome</th><th>Tipo</th><th>Aggiunto da</th><th></th></tr></thead>
+          <tbody id="chats"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><h3 class="card-title">Invio dall'esterno (API)</h3></div>
+      <div class="card-body border-bottom text-secondary">Script e automazioni possono far scrivere il bot agli utenti autorizzati con una chiamata HTTP. Senza <code>chat_id</code> il messaggio va a tutti gli utenti dell'ACL.</div>
+      <div class="card-body">
+        <label class="form-label">Chiave API</label>
+        <div class="input-group mb-3">
+          <input id="apikey" class="form-control" readonly>
+          <button id="apicopy" class="btn">Copia</button>
+          <button id="apiregen" class="btn btn-outline-danger">Rigenera</button>
+        </div>
+        <label class="form-label">Esempio</label>
+        <pre id="apicurl" class="mb-0"></pre>
       </div>
     </div>
 
@@ -168,7 +190,9 @@ async function loadAcl() {
   const w = $('aclwarn'); w.innerHTML = ''; w.classList.toggle('d-none', r.users.length > 0);
   if (!r.users.length) w.appendChild(el('div', 'alert alert-warning m-3', 'Nessun utente autorizzato: il bot ignora tutti. Aggiungi il tuo ID qui sotto.'));
   rows($('acl'), r.users, u => {
-    const tr = el('tr'); tr.appendChild(el('td', null, String(u.id))); tr.appendChild(el('td', null, u.label));
+    const tr = el('tr'); tr.appendChild(el('td', null, String(u.id)));
+    const nm = el('td', null, u.label); if (u.blocked) nm.appendChild(el('span', 'badge bg-red-lt ms-2', 'ha bloccato il bot'));
+    tr.appendChild(nm);
     const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-outline-danger', 'Rimuovi');
     b.onclick = async () => { if (!confirm('Rimuovere ' + u.id + '?')) return; report(await post('api/acl/remove', {id: u.id})); loadAcl(); };
     act.appendChild(b); tr.appendChild(act); return tr;
@@ -181,6 +205,13 @@ async function loadAcl() {
     b.onclick = async () => { report(await post('api/acl/add', {id: d.id})); loadAcl(); };
     act.appendChild(b); tr.appendChild(act); return tr;
   }, 'Nessun accesso negato.', 5);
+  rows($('chats'), r.chats, c => {
+    const tr = el('tr'); tr.appendChild(el('td', null, String(c.id))); tr.appendChild(el('td', null, c.title));
+    tr.appendChild(el('td', null, c.type)); tr.appendChild(el('td', null, String(c.by)));
+    const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-outline-danger', 'Esci');
+    b.onclick = async () => { if (!confirm('Far uscire il bot da ' + (c.title || c.id) + '?')) return; report(await post('api/chats/leave', {id: c.id})); loadAcl(); };
+    act.appendChild(b); tr.appendChild(act); return tr;
+  }, 'Nessun gruppo o canale.', 5);
 }
 $('acladd').onclick = async () => {
   const id = $('aclid').value.trim();
@@ -189,6 +220,17 @@ $('acladd').onclick = async () => {
 };
 $('aclreload').onclick = loadAcl;
 loadAcl();
+
+// ---------- API ----------
+async function loadApi() {
+  const r = await (await fetch('api/apikey')).json();
+  $('apikey').value = r.key || '';
+  $('apicurl').textContent = "curl -X POST " + (r.url || 'https://TUO-DOMINIO/webhook/send') +
+    " \\\n  -H 'Authorization: Bearer " + r.key + "' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"text\": \"Ciao dal mio script\"}'";
+}
+$('apicopy').onclick = async () => { try { await navigator.clipboard.writeText($('apikey').value); $('apicopy').textContent = 'Copiata'; setTimeout(() => $('apicopy').textContent = 'Copia', 1500); } catch (e) { $('apikey').select(); } };
+$('apiregen').onclick = async () => { if (!confirm('Rigenerare la chiave? Gli script che usano quella attuale smetteranno di funzionare.')) return; report(await post('api/apikey/regenerate')); loadApi(); };
+loadApi();
 </script>
 </body>
 </html>
