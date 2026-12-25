@@ -1,0 +1,33 @@
+<style>
+body{max-width:46rem}.r{display:grid;grid-template-columns:minmax(0,1fr) 2.6rem minmax(0,1fr);gap:.4rem;align-items:start;margin:.4rem 0}
+button{font:inherit;padding:.4rem .6rem;border:1px solid #8886;border-radius:8px;background:none;color:inherit;cursor:pointer;overflow-wrap:anywhere}
+.i{display:flex;gap:.3rem;margin:.3rem 0}.i>button:first-child{flex:1;text-align:left}.sel{background:#0a7cff33;border-color:#0a7cff}
+.p{border:1px solid #8886;border-radius:12px;padding:.5rem;min-width:0;overflow-wrap:anywhere}.f{opacity:.55;padding:.3rem .6rem}
+.lk .u,.lk:hover .l,.lk:focus-visible .l{display:none}.lk:hover .u,.lk:focus-visible .u{display:inline}#err{color:#d33}
+</style>
+<p id="err" role="alert"></p>
+<div class="r"><b>Umbrel</b><span></span><b>OneDrive</b></div>
+<div id="links"></div>
+<div class="r"><div class="p" id="l"></div><span></span><div class="p" id="r"></div></div>
+<p>Clicca una cartella a sinistra e una a destra per collegarle. ▸ apre la cartella.</p>
+<script>
+const S={l:{path:'',sel:null,items:[],name:'Home'},r:{path:'',sel:null,items:[],name:'OneDrive'}};let links=[];
+const $=i=>document.getElementById(i);
+function el(t,text,fn,cls){const e=document.createElement(t);if(text)e.textContent=text;if(fn)e.onclick=fn;if(cls)e.className=cls;return e}
+async function api(body){$('err').textContent='';const res=await fetch('api.php',{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(body)});const j=await res.json();if(!res.ok){$('err').textContent=j.error;throw j.error}return j}
+const full=(k,n)=>S[k].path?S[k].path+'/'+n:n;
+async function load(k){const j=await api({a:'list',side:k,path:S[k].path});S[k].items=j.items;links=j.links;draw()}
+function go(k,p){S[k].path=p;load(k)}
+async function pick(k,p){S[k].sel=S[k].sel===p?null:p;draw();if(S.l.sel&&S.r.sel){const b={a:'link',local:S.l.sel,cloud:S.r.sel};S.l.sel=S.r.sel=null;try{await api(b)}finally{load('l')}}}
+async function mk(k){const name=prompt('Nome della nuova cartella');if(!name)return;await api({a:'mkdir',side:k,path:S[k].path,name});load(k)}
+async function unlink(a,b){if(!confirm('Scollegare? I file restano da entrambe le parti.'))return;await api({a:'unlink',local:a,cloud:b});load('l')}
+function draw(){
+ $('links').replaceChildren(...links.map(([a,b])=>{const d=el('div','',null,'r'),x=el('button','',()=>unlink(a,b),'lk');x.title='Scollega';x.setAttribute('aria-label','Scollega');x.append(el('span','🔗','','l'),el('span','✂️','','u'));d.append(el('div','📁 '+a,null,'p'),x,el('div','📁 '+b,null,'p'));return d}));
+ ['l','r'].forEach((k,i)=>{const s=S[k],nodes=[el('div',s.name+' / '+s.path),el('button','+ Nuova cartella',()=>mk(k))];
+  if(s.path)nodes.push(el('button','⬑ Su',()=>go(k,s.path.split('/').slice(0,-1).join('/'))));
+  for(const it of s.items){const p=full(k,it.name);if(!it.dir){nodes.push(el('div','📄 '+it.name,null,'f'));continue}
+   const linked=links.some(x=>x[i]===p),row=el('div','',null,'i'),b=el('button',(linked?'🔗 ':'📁 ')+it.name,linked?null:()=>pick(k,p),s.sel===p?'sel':'');
+   b.disabled=linked;const o=el('button','▸',()=>go(k,p));o.setAttribute('aria-label','Apri '+it.name);row.append(b,o);nodes.push(row)}
+  $(k).replaceChildren(...nodes)})}
+load('l');load('r');
+</script>
