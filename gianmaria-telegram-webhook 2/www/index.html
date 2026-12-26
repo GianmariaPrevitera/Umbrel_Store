@@ -78,7 +78,10 @@
           <button id="apiregen" class="btn btn-outline-danger">Rigenera</button>
         </div>
         <label class="form-label">Esempio</label>
-        <pre id="apicurl" class="mb-0"></pre>
+        <pre id="apicurl" class="mb-3"></pre>
+        <label class="form-label">Con pulsanti (Sì / No)</label>
+        <div class="text-secondary small mb-2">Con <code>callback_url</code> la scelta viene inviata al tuo script (POST firmato, intestazione <code>X-Signature</code> = HMAC-SHA256 del corpo con la chiave). Con <code>"plugin": "conferma"</code> la gestisce invece un plugin (<code>on_callback</code>).</div>
+        <pre id="apicurl2" class="mb-0"></pre>
       </div>
     </div>
 
@@ -227,6 +230,8 @@ async function loadApi() {
   $('apikey').value = r.key || '';
   $('apicurl').textContent = "curl -X POST " + (r.url || 'https://TUO-DOMINIO/webhook/send') +
     " \\\n  -H 'Authorization: Bearer " + r.key + "' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"text\": \"Ciao dal mio script\"}'";
+  $('apicurl2').textContent = "curl -X POST " + (r.url || 'https://TUO-DOMINIO/webhook/send') +
+    " \\\n  -H 'Authorization: Bearer " + r.key + "' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"text\": \"Spengo la luce?\",\n       \"buttons\": [[{\"text\": \"Sì\", \"data\": \"si\"}, {\"text\": \"No\", \"data\": \"no\"}]],\n       \"callback_url\": \"http://192.168.1.50:8080/risposta\"}'";
 }
 $('apicopy').onclick = async () => { try { await navigator.clipboard.writeText($('apikey').value); $('apicopy').textContent = 'Copiata'; setTimeout(() => $('apicopy').textContent = 'Copia', 1500); } catch (e) { $('apikey').select(); } };
 $('apiregen').onclick = async () => { if (!confirm('Rigenerare la chiave? Gli script che usano quella attuale smetteranno di funzionare.')) return; report(await post('api/apikey/regenerate')); loadApi(); };

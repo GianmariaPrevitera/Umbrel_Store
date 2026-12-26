@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Webhook Telegram "pappagallo" per umbrelOS (solo libreria standard)."""
 import collections
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -296,7 +298,7 @@ PLUGIN_TIMEOUT = 30            # secondi: oltre, il processo del plugin viene te
 MAX_PLUGIN_PROCS = 4           # plugin in esecuzione contemporaneamente
 RATE_WINDOW, RATE_MAX = 10, 10  # al massimo 10 eventi ogni 10 secondi per chat
 RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner.py")
-RESERVED_COMMANDS = {"id", "annulla"}  # comandi dell'app, non assegnabili ai plugin
+RESERVED_COMMANDS = {"id", "annulla", "r"}  # comandi dell'app, non assegnabili ai plugin
 
 _slots = threading.BoundedSemaphore(MAX_PLUGIN_PROCS)
 _rl = threading.Lock()          # protegge _hits e _seen (separato da `lock`, che può restare occupato a lungo)
@@ -521,9 +523,125 @@ def handle_message(token, update, user):
     parrot(token, msg)
 
 
+# ---------- richieste con pulsanti da /send ----------
+REQUESTS_PATH = os.path.join(DATA_DIR, "requests.json")
+REQUEST_TTL = 7 * 86400
+
+
+def parse_send_buttons(data):
+    """Valida i pulsanti di /send. Restituisce (tastiera, scelte, url, id) oppure solleva ValueError.
+    - con "plugin": il clic va a on_callback di quel plugin (dati: comando:dati, max 64 byte);
+    - con "callback_url": il clic viene inviato a quell'URL (scelte salvate in requests.json)."""
+    buttons, plugin_name, url = data.get("buttons"), data.get("plugin"), data.get("callback_url")
+    if plugin_name and url:
+        raise ValueError('usa "plugin" oppure "callback_url", non entrambi')
+    if url is not None and not (isinstance(url, str) and re.fullmatch(r"https?://\S{3,500}", url)):
+        raise ValueError("callback_url deve essere un indirizzo http o https")
+    cmd = None
+    if plugin_name:
+        plugin = find_plugin(str(plugin_name).lstrip("/").lower())
+        if not (plugin and hook_defined(plugin, "on_callback")):
+            raise ValueError("plugin non abilitato o senza on_callback")
+        cmd = plugin["command"]
+    rows = [buttons] if isinstance(buttons, list) and buttons and all(isinstance(b, dict) for b in buttons) else buttons
+    if not (isinstance(rows, list) and 0 < len(rows) <= 10 and all(isinstance(r, list) and 0 < len(r) <= 8 for r in rows)):
+        raise ValueError('"buttons" deve essere una lista di pulsanti o di righe di pulsanti')
+    rid, choices, out_rows = secrets.token_hex(4), {}, []
+    for row in rows:
+        out = []
+        for b in row:
+            if not isinstance(b, dict) or not isinstance(b.get("text"), str) or not 0 < len(b["text"]) <= 64:
+                raise ValueError('ogni pulsante ha bisogno di "text" (1-64 caratteri)')
+            if isinstance(b.get("url"), str) and re.fullmatch(r"https?://\S{3,500}", b["url"]):
+                out.append({"text": b["text"], "url": b["url"]})
+            elif "data" in b:
+                d = str(b["data"])
+                if cmd:
+                    cd = f"{cmd}:{d}"
+                    if len(cd.encode()) > 64:
+                        raise ValueError("dati del pulsante troppo lunghi (max 64 byte con il comando del plugin)")
+                elif url:
+                    k = str(len(choices))
+                    choices[k] = {"text": b["text"], "data": d[:500]}
+                    cd = f"r:{rid}.{k}"
+                else:
+                    raise ValueError('i pulsanti con "data" richiedono "plugin" oppure "callback_url"')
+                out.append({"text": b["text"], "callback_data": cd})
+            else:
+                raise ValueError('ogni pulsante ha bisogno di "data" oppure "url"')
+        out_rows.append(out)
+    return {"inline_keyboard": out_rows}, choices, url, rid
+
+
+def save_request(rid, url, choices, text):
+    with locked_json(REQUESTS_PATH, dict) as reqs:
+        now = time.time()
+        for r in [r for r, v in reqs.items() if v.get("expires", 0) < now]:
+            del reqs[r]
+        if len(reqs) >= 500:
+            raise ValueError("troppe richieste in attesa di risposta")
+        reqs[rid] = {"url": url, "choices": choices, "text": text[:200], "expires": now + REQUEST_TTL,
+                     "answered": None}
+
+
+def post_signed(url, body):
+    """POST JSON firmato: X-Signature = sha256 HMAC del corpo con la chiave API."""
+    raw = json.dumps(body).encode()
+    sig = hmac.new((get_api_key() or "").encode(), raw, hashlib.sha256).hexdigest()
+    req = urllib.request.Request(url, data=raw, headers={
+        "Content-Type": "application/json", "X-Signature": "sha256=" + sig, "User-Agent": "umbrel-telegram-webhook"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.status
+
+
+def handle_request_reply(token, cq, payload):
+    """Clic su un pulsante di /send con callback_url: la scelta viene inviata a quell'URL."""
+    def answer(text, alert=False):
+        tg(token, "answerCallbackQuery", {"callback_query_id": cq["id"], "text": text, "show_alert": alert})
+
+    if payload == "done":
+        return answer("Hai già risposto")
+    rid, _, k = payload.partition(".")
+    msg, user = cq.get("message") or {}, cq.get("from") or {}
+    with locked_json(REQUESTS_PATH, dict) as reqs:
+        now = time.time()
+        for r in [r for r, v in reqs.items() if v.get("expires", 0) < now]:
+            del reqs[r]
+        req = reqs.get(rid)
+        if not req:
+            return answer("Richiesta scaduta", True)
+        if req.get("answered"):
+            return answer("Qualcuno ha già risposto")
+        choice = req["choices"].get(k)
+        if not choice:
+            return answer("Scelta non valida", True)
+        req["answered"] = {"by": user.get("id"), "at": now}
+        url, text = req["url"], req.get("text", "")
+    chat_id = (msg.get("chat") or {}).get("id")
+    try:
+        delivered = 200 <= post_signed(url, {
+            "request_id": rid, "data": choice["data"], "label": choice["text"], "text": text,
+            "user_id": user.get("id"), "chat_id": chat_id, "message_id": msg.get("message_id")}) < 300
+    except Exception as e:
+        print(f"ERRORE consegna della risposta a {url}: {e}", flush=True)
+        delivered = False
+    if not delivered:  # si può riprovare a cliccare
+        with locked_json(REQUESTS_PATH, dict) as reqs:
+            if rid in reqs:
+                reqs[rid]["answered"] = None
+        return answer("⚠️ Non sono riuscito a inviare la risposta, riprova", True)
+    print(f"Risposta '{choice['data']}' inviata a {url}", flush=True)
+    if chat_id and msg.get("message_id"):  # al posto dei pulsanti resta la risposta data
+        tg(token, "editMessageReplyMarkup", {"chat_id": chat_id, "message_id": msg["message_id"], "reply_markup": {
+            "inline_keyboard": [[{"text": "✅ " + choice["text"], "callback_data": "r:done"}]]}})
+    answer("Risposta inviata ✅")
+
+
 def handle_callback(token, cq):
     """Clic su un pulsante: i dati sono 'comando:dati' e vanno a on_callback(ctx) del plugin abilitato."""
     cmd, sep, payload = (cq.get("data") or "").partition(":")
+    if sep and cmd == "r":
+        return handle_request_reply(token, cq, payload)
     plugin = find_plugin(cmd) if sep else None
     msg = cq.get("message") or {}
     res = None
@@ -946,6 +1064,15 @@ class Handler(BaseHTTPRequestHandler):
         if not targets:
             return self.send_json(409, {"ok": False, "error": "Nessun utente autorizzato"})
         payload = {"text": text}
+        rid = choices = url = None
+        if data.get("buttons") is not None:
+            try:
+                markup, choices, url, rid = parse_send_buttons(data)
+                if choices:
+                    save_request(rid, url, choices, text)
+            except ValueError as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+            payload["reply_markup"] = markup
         if data.get("parse_mode") in ("HTML", "MarkdownV2"):
             payload["parse_mode"] = data["parse_mode"]
         if data.get("silent") is True:
@@ -957,7 +1084,10 @@ class Handler(BaseHTTPRequestHandler):
                 sent.append(t)
             else:
                 failed[str(t)] = str(res.get("description"))
-        self.send_json(200 if sent else 502, {"ok": bool(sent), "sent": sent, "failed": failed})
+        out = {"ok": bool(sent), "sent": sent, "failed": failed}
+        if choices:
+            out["request_id"] = rid
+        self.send_json(200 if sent else 502, out)
 
     def plugin_toggle(self):
         """Abilita = scarica + abilita (anche per aggiornare). Disabilita = disabilita + elimina."""
