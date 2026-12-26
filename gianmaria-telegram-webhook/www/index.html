@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Telegram Webhook</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0/dist/css/tabler.min.css">
+</head>
+<body>
+<div class="page">
+  <div class="container-xl py-4">
+    <h2 class="page-title mb-3">Telegram Webhook</h2>
+
+    <div id="status" class="mb-3"></div>
+
+    <div id="form" class="card mb-3 d-none">
+      <div class="card-body">
+        <h3 class="card-title">Registra il webhook</h3>
+        <p class="text-secondary">Nessun webhook registrato: inserisci i dati necessari.</p>
+        <div class="mb-3">
+          <label class="form-label">Token del bot</label>
+          <input id="token" type="password" class="form-control" placeholder="123456789:AA..." autocomplete="off">
+          <div class="form-hint">Lo ottieni da @BotFather.</div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Il tuo dominio</label>
+          <input id="url" type="url" class="form-control" placeholder="https://miodominio.com">
+          <div class="form-hint">Solo il dominio in HTTPS: il webhook viene registrato su <code>/webhook/telegram</code>. Il dominio deve inoltrare <code>/webhook/</code> a questa app (nginx).</div>
+        </div>
+        <button id="save" class="btn btn-primary">Registra webhook</button>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header">
+        <h3 class="card-title">Accesso (ACL)</h3>
+        <div class="card-actions"><button id="aclreload" class="btn btn-sm">Aggiorna</button></div>
+      </div>
+      <div class="card-body border-bottom text-secondary">Solo gli utenti in elenco possono usare il bot e i suoi pulsanti: tutti gli altri vengono ignorati. Per conoscere il proprio ID, un utente scrive <code>/id</code> al bot (risponde a chiunque). Se qualcuno non autorizzato aggiunge il bot a un gruppo o a un canale, il bot esce da solo.</div>
+      <div id="aclwarn" class="d-none"></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>ID utente</th><th>Nome</th><th></th></tr></thead>
+          <tbody id="acl"></tbody>
+        </table>
+      </div>
+      <div class="card-body border-top">
+        <div class="row g-2">
+          <div class="col-md-4"><input id="aclid" class="form-control" inputmode="numeric" placeholder="ID numerico (es. 123456789)"></div>
+          <div class="col-md-5"><input id="acllabel" class="form-control" placeholder="Nome (facoltativo)"></div>
+          <div class="col-md-3"><button id="acladd" class="btn btn-primary w-100">Autorizza</button></div>
+        </div>
+      </div>
+      <div class="card-header border-top"><h3 class="card-title">Accessi negati di recente</h3></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>ID utente</th><th>Nome</th><th>Tentativi</th><th>Ultimo</th><th></th></tr></thead>
+          <tbody id="denied"></tbody>
+        </table>
+      </div>
+      <div class="card-header border-top"><h3 class="card-title">Gruppi e canali</h3></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>ID chat</th><th>Nome</th><th>Tipo</th><th>Aggiunto da</th><th></th></tr></thead>
+          <tbody id="chats"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><h3 class="card-title">Invio dall'esterno (API)</h3></div>
+      <div class="card-body border-bottom text-secondary">Script e automazioni possono far scrivere il bot agli utenti autorizzati con una chiamata HTTP. Senza <code>chat_id</code> il messaggio va a tutti gli utenti dell'ACL.</div>
+      <div class="card-body">
+        <label class="form-label">Chiave API</label>
+        <div class="input-group mb-3">
+          <input id="apikey" class="form-control" readonly>
+          <button id="apicopy" class="btn">Copia</button>
+          <button id="apiregen" class="btn btn-outline-danger">Rigenera</button>
+        </div>
+        <label class="form-label">Esempio</label>
+        <pre id="apicurl" class="mb-3"></pre>
+        <label class="form-label">Con pulsanti (Sì / No)</label>
+        <div class="text-secondary small mb-2">Con <code>callback_url</code> la scelta viene inviata al tuo script (POST firmato, intestazione <code>X-Signature</code> = HMAC-SHA256 del corpo con la chiave). Con <code>"plugin": "conferma"</code> la gestisce invece un plugin (<code>on_callback</code>).</div>
+        <pre id="apicurl2" class="mb-0"></pre>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header">
+        <h3 class="card-title">Plugin</h3>
+        <div class="card-actions"><button id="reload" class="btn btn-sm">Aggiorna elenco</button></div>
+      </div>
+      <div class="card-body border-bottom text-secondary">Scrivendo al bot <code>/comando</code> viene eseguito il plugin abilitato corrispondente; gli altri messaggi vengono ripetuti (pappagallo). Abilitando un plugin viene scaricato dal repository e il comando viene aggiunto al menu del bot su Telegram; disabilitandolo viene eliminato e il comando viene tolto dal menu. I comandi impostati a mano da BotFather non vengono toccati.</div>
+      <div id="perr" class="d-none"></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter card-table">
+          <thead><tr><th>Plugin</th><th>Comando</th><th>Versione</th><th>Abilitato</th></tr></thead>
+          <tbody id="plugins"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="done" class="d-none">
+      <button id="del" class="btn btn-outline-danger">Rimuovi webhook</button>
+    </div>
+
+    <div id="msg" class="mt-3"></div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const alertBox = (t, kind) => {
+  $('msg').innerHTML = '<div class="alert alert-' + kind + '"></div>';
+  $('msg').firstChild.textContent = t;
+};
+const post = (u, b) => fetch(u, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b || {})}).then(r => r.json());
+
+async function refresh() {
+  const s = await (await fetch('api/status')).json();
+  $('form').classList.toggle('d-none', s.registered);
+  $('done').classList.toggle('d-none', !s.registered);
+  $('status').innerHTML = '';
+  if (s.registered) {
+    const d = document.createElement('div');
+    d.className = 'alert alert-' + (s.telegram_url_matches && !s.last_error_message && !s.last_send_error ? 'success' : 'warning');
+    d.textContent = 'Webhook attivo per ' + s.bot + ' → ' + s.webhook_url +
+      (s.last_error_message ? ' | Telegram non riesce a raggiungerlo: ' + s.last_error_message : '') +
+      (s.last_send_error ? ' | errore nell\'inviare la risposta: ' + s.last_send_error : '') +
+      ' | ultimo aggiornamento ricevuto: ' + (s.last_received || 'nessuno') +
+      ' | in coda su Telegram: ' + s.pending_update_count;
+    $('status').appendChild(d);
+  }
+}
+
+$('save').onclick = async () => {
+  $('save').disabled = true;
+  const r = await post('api/setup', {token: $('token').value, public_url: $('url').value});
+  $('save').disabled = false;
+  if (r.ok) { $('token').value = ''; alertBox('Webhook registrato per ' + r.bot, 'success'); refresh(); }
+  else alertBox(r.error || 'Errore', 'danger');
+};
+$('del').onclick = async () => {
+  if (!confirm('Rimuovere il webhook?')) return;
+  await post('api/delete'); $('msg').innerHTML = ''; refresh();
+};
+refresh();
+
+// ---------- plugin ----------
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const report = r => { if (!r.ok) alertBox(r.error || 'Errore', 'danger'); else if (r.warning) alertBox(r.warning, 'warning'); else $('msg').innerHTML = ''; return r.ok; };
+
+async function loadPlugins(force) {
+  const tb = $('plugins'); tb.innerHTML = '';
+  const row = txt => { const tr = el('tr'); const td = el('td', 'text-secondary', txt); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); };
+  let r;
+  try { r = await (await fetch('api/plugins' + (force === true ? '?refresh=1' : ''))).json(); } catch (e) { return row(String(e)); }
+  const pe = $('perr'); pe.classList.toggle('d-none', !r.error); pe.innerHTML = '';
+  if (r.error) { const d = el('div', 'alert alert-warning m-3', r.error); pe.appendChild(d); }
+  if (!r.plugins.length) return row('Nessun plugin disponibile.');
+  r.plugins.forEach(p => {
+    const tr = el('tr');
+    const n = el('td'); n.appendChild(el('div', 'fw-bold', p.name)); n.appendChild(el('div', 'text-secondary small', p.description)); tr.appendChild(n);
+    const c = el('td'); c.appendChild(el('code', null, '/' + p.command)); tr.appendChild(c);
+    tr.appendChild(el('td', null, p.version));
+    const sw = el('td');
+    const lab = el('label', 'form-check form-switch m-0 d-inline-block');
+    const inp = el('input', 'form-check-input'); inp.type = 'checkbox'; inp.checked = p.enabled;
+    inp.onchange = async () => {
+      inp.disabled = true;
+      report(await post('api/plugins/toggle', {name: p.name, enabled: inp.checked}));
+      loadPlugins();
+    };
+    lab.appendChild(inp); sw.appendChild(lab);
+    if (p.enabled && p.update) {
+      const b = el('button', 'btn btn-sm btn-primary ms-3', 'Aggiorna');
+      b.onclick = async () => { b.disabled = true; report(await post('api/plugins/toggle', {name: p.name, enabled: true})); loadPlugins(); };
+      sw.appendChild(b);
+    }
+    tr.appendChild(sw); tb.appendChild(tr);
+  });
+}
+$('reload').onclick = () => loadPlugins(true);
+loadPlugins();
+
+// ---------- ACL ----------
+async function loadAcl() {
+  const r = await (await fetch('api/acl')).json();
+  const rows = (tb, list, build, emptyText, cols) => {
+    tb.innerHTML = '';
+    if (!list.length) { const tr = el('tr'); const td = el('td', 'text-secondary', emptyText); td.colSpan = cols; tr.appendChild(td); tb.appendChild(tr); }
+    list.forEach(x => tb.appendChild(build(x)));
+  };
+  const w = $('aclwarn'); w.innerHTML = ''; w.classList.toggle('d-none', r.users.length > 0);
+  if (!r.users.length) w.appendChild(el('div', 'alert alert-warning m-3', 'Nessun utente autorizzato: il bot ignora tutti. Aggiungi il tuo ID qui sotto.'));
+  rows($('acl'), r.users, u => {
+    const tr = el('tr'); tr.appendChild(el('td', null, String(u.id)));
+    const nm = el('td', null, u.label); if (u.blocked) nm.appendChild(el('span', 'badge bg-red-lt ms-2', 'ha bloccato il bot'));
+    tr.appendChild(nm);
+    const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-outline-danger', 'Rimuovi');
+    b.onclick = async () => { if (!confirm('Rimuovere ' + u.id + '?')) return; report(await post('api/acl/remove', {id: u.id})); loadAcl(); };
+    act.appendChild(b); tr.appendChild(act); return tr;
+  }, 'Nessuno.', 3);
+  rows($('denied'), r.denied, d => {
+    const tr = el('tr'); tr.appendChild(el('td', null, String(d.id)));
+    tr.appendChild(el('td', null, (d.name || '') + (d.username ? ' @' + d.username : '')));
+    tr.appendChild(el('td', null, String(d.count))); tr.appendChild(el('td', null, d.last));
+    const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-primary', 'Autorizza');
+    b.onclick = async () => { report(await post('api/acl/add', {id: d.id})); loadAcl(); };
+    act.appendChild(b); tr.appendChild(act); return tr;
+  }, 'Nessun accesso negato.', 5);
+  rows($('chats'), r.chats, c => {
+    const tr = el('tr'); tr.appendChild(el('td', null, String(c.id))); tr.appendChild(el('td', null, c.title));
+    tr.appendChild(el('td', null, c.type)); tr.appendChild(el('td', null, String(c.by)));
+    const act = el('td', 'text-end'); const b = el('button', 'btn btn-sm btn-outline-danger', 'Esci');
+    b.onclick = async () => { if (!confirm('Far uscire il bot da ' + (c.title || c.id) + '?')) return; report(await post('api/chats/leave', {id: c.id})); loadAcl(); };
+    act.appendChild(b); tr.appendChild(act); return tr;
+  }, 'Nessun gruppo o canale.', 5);
+}
+$('acladd').onclick = async () => {
+  const id = $('aclid').value.trim();
+  if (!report(await post('api/acl/add', {id: id, label: $('acllabel').value}))) return;
+  $('aclid').value = ''; $('acllabel').value = ''; loadAcl();
+};
+$('aclreload').onclick = loadAcl;
+loadAcl();
+
+// ---------- API ----------
+async function loadApi() {
+  const r = await (await fetch('api/apikey')).json();
+  $('apikey').value = r.key || '';
+  $('apicurl').textContent = "curl -X POST " + (r.url || 'https://TUO-DOMINIO/webhook/send') +
+    " \\\n  -H 'Authorization: Bearer " + r.key + "' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"text\": \"Ciao dal mio script\"}'";
+  $('apicurl2').textContent = "curl -X POST " + (r.url || 'https://TUO-DOMINIO/webhook/send') +
+    " \\\n  -H 'Authorization: Bearer " + r.key + "' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"text\": \"Spengo la luce?\",\n       \"buttons\": [[{\"text\": \"Sì\", \"data\": \"si\"}, {\"text\": \"No\", \"data\": \"no\"}]],\n       \"callback_url\": \"http://192.168.1.50:8080/risposta\"}'";
+}
+$('apicopy').onclick = async () => { try { await navigator.clipboard.writeText($('apikey').value); $('apicopy').textContent = 'Copiata'; setTimeout(() => $('apicopy').textContent = 'Copia', 1500); } catch (e) { $('apikey').select(); } };
+$('apiregen').onclick = async () => { if (!confirm('Rigenerare la chiave? Gli script che usano quella attuale smetteranno di funzionare.')) return; report(await post('api/apikey/regenerate')); loadApi(); };
+loadApi();
+</script>
+</body>
+</html>
