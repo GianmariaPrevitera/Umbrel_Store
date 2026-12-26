@@ -35,7 +35,7 @@ function graph($url, $body = null) {
             'refresh_token' => trim(@file_get_contents('/conf/refresh_token'))])]);
     if (empty($t['access_token'])) fail('Accesso a OneDrive non riuscito');
     $o = ['header' => "Authorization: Bearer {$t['access_token']}\r\nContent-Type: application/json"];
-    if ($body) $o += ['method' => 'POST', 'content' => json_encode($body)];
+    if ($body !== null) $o += ['method' => 'POST', 'content' => json_encode($body)];
     $j = http($url, $o);
     if (!$j || isset($j['error'])) fail($j['error']['message'] ?? 'OneDrive non risponde');
     return $j;

@@ -1,33 +1,45 @@
 <style>
-body{max-width:46rem}.r{display:grid;grid-template-columns:minmax(0,1fr) 2.6rem minmax(0,1fr);gap:.4rem;align-items:start;margin:.4rem 0}
-button{font:inherit;padding:.4rem .6rem;border:1px solid #8886;border-radius:8px;background:none;color:inherit;cursor:pointer;overflow-wrap:anywhere}
-.i{display:flex;gap:.3rem;margin:.3rem 0}.i>button:first-child{flex:1;text-align:left}.sel{background:#0a7cff33;border-color:#0a7cff}
-.p{border:1px solid #8886;border-radius:12px;padding:.5rem;min-width:0;overflow-wrap:anywhere}.f{opacity:.55;padding:.3rem .6rem}
-.lk .u,.lk:hover .l,.lk:focus-visible .l{display:none}.lk:hover .u,.lk:focus-visible .u{display:inline}#err{color:#d33}
+:root{color-scheme:dark}body{background:#0d0c0e;color:#eee;max-width:76rem!important;margin:1rem auto!important}body>h1,body>p:empty{display:none}
+#g{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 3rem minmax(0,1fr);grid-auto-rows:minmax(3.5rem,auto);touch-action:pan-y}
+.c{background:#17141a;display:flex;align-items:center;gap:.6rem;padding:0 .7rem;min-width:0;border-bottom:1px solid #ffffff0d}
+.h{justify-content:space-between;flex-wrap:wrap;padding:.7rem;background:#2a1f24;border-radius:14px 14px 0 0}
+.n{flex:1;display:flex;align-items:center;gap:.7rem;background:none;border:0;color:inherit;font:inherit;text-align:left;padding:.5rem 0;min-width:0;overflow-wrap:anywhere;cursor:pointer}
+.t{color:#888;font-size:.8rem}@media(max-width:600px){.t{display:none}}
+.b{font:inherit;font-size:.85rem;color:inherit;background:#ffffff14;border:1px solid #ffffff1a;border-radius:2rem;padding:.4rem .8rem;cursor:pointer}.b:disabled{opacity:.3}
+.d{width:18px;height:18px;flex:none;border-radius:50%;border:3px solid #fff;background:#fff;padding:0;cursor:crosshair;touch-action:none}
+.d.on{background:#0b3cff}.d.sel{background:#000}
+.lk{align-self:center;background:none;border:0;font-size:1.4rem;color:#2f63ff;cursor:pointer;padding:0}.lk:hover,.lk:focus-visible{color:#f55;text-decoration:line-through}
+#sv{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none}#err{color:#f66}
 </style>
-<p id="err" role="alert"></p>
-<div class="r"><b>Umbrel</b><span></span><b>OneDrive</b></div>
-<div id="links"></div>
-<div class="r"><div class="p" id="l"></div><span></span><div class="p" id="r"></div></div>
-<p>Clicca una cartella a sinistra e una a destra per collegarle. ▸ apre la cartella.</p>
+<p id="err" role="alert"></p><div id="g"></div><svg id="sv"><line stroke="#3b9bff" stroke-width="2" visibility="hidden"/></svg>
 <script>
-const S={l:{path:'',sel:null,items:[],name:'Home'},r:{path:'',sel:null,items:[],name:'OneDrive'}};let links=[];
-const $=i=>document.getElementById(i);
-function el(t,text,fn,cls){const e=document.createElement(t);if(text)e.textContent=text;if(fn)e.onclick=fn;if(cls)e.className=cls;return e}
-async function api(body){$('err').textContent='';const res=await fetch('api.php',{method:'POST',headers:{'X-App':'1'},body:JSON.stringify(body)});const j=await res.json();if(!res.ok){$('err').textContent=j.error;throw j.error}return j}
-const full=(k,n)=>S[k].path?S[k].path+'/'+n:n;
-async function load(k){const j=await api({a:'list',side:k,path:S[k].path});S[k].items=j.items;links=j.links;draw()}
-function go(k,p){S[k].path=p;load(k)}
-async function pick(k,p){S[k].sel=S[k].sel===p?null:p;draw();if(S.l.sel&&S.r.sel){const b={a:'link',local:S.l.sel,cloud:S.r.sel};S.l.sel=S.r.sel=null;try{await api(b)}finally{load('l')}}}
-async function mk(k){const name=prompt('Nome della nuova cartella');if(!name)return;await api({a:'mkdir',side:k,path:S[k].path,name});load(k)}
+const S={l:{name:'Files · Home',hist:[''],i:0,items:[]},r:{name:'☁️ OneDrive',hist:[''],i:0,items:[]}};
+let links=[],sel=null;const $=i=>document.getElementById(i),ln=document.querySelector('#sv line');
+const path=k=>S[k].hist[S[k].i],full=(k,n)=>path(k)?path(k)+'/'+n:n;
+function el(t,cls,text,fn){const e=document.createElement(t);if(cls)e.className=cls;if(text)e.textContent=text;if(fn)e.onclick=fn;return e}
+async function call(url,body){$('err').textContent='';const res=await fetch(url,{method:'POST',headers:{'X-App':'1'},body});const j=await res.json().catch(()=>({error:'Errore del server (file troppo grande?)'}));if(!res.ok||j.error){$('err').textContent=j.error;throw j.error}return j}
+const api=o=>call('api.php',JSON.stringify(o));
+async function load(k){const p=path(k),j=await api({a:'list',side:k,path:p});if(p!==path(k))return;S[k].items=j.items;links=j.links;draw()}
+function nav(k,d){S[k].i+=d;S[k].items=[];draw();load(k)}
+function open_(k,p){S[k].hist.splice(S[k].i+1,9e9,p);nav(k,1)}
+async function mk(k){const name=prompt('Nome della nuova cartella');if(!name)return;await api({a:'mkdir',side:k,path:path(k),name});load(k)}
 async function unlink(a,b){if(!confirm('Scollegare? I file restano da entrambe le parti.'))return;await api({a:'unlink',local:a,cloud:b});load('l')}
-function draw(){
- $('links').replaceChildren(...links.map(([a,b])=>{const d=el('div','',null,'r'),x=el('button','',()=>unlink(a,b),'lk');x.title='Scollega';x.setAttribute('aria-label','Scollega');x.append(el('span','🔗','','l'),el('span','✂️','','u'));d.append(el('div','📁 '+a,null,'p'),x,el('div','📁 '+b,null,'p'));return d}));
- ['l','r'].forEach((k,i)=>{const s=S[k],nodes=[el('div',s.name+' / '+s.path),el('button','+ Nuova cartella',()=>mk(k))];
-  if(s.path)nodes.push(el('button','⬑ Su',()=>go(k,s.path.split('/').slice(0,-1).join('/'))));
-  for(const it of s.items){const p=full(k,it.name);if(!it.dir){nodes.push(el('div','📄 '+it.name,null,'f'));continue}
-   const linked=links.some(x=>x[i]===p),row=el('div','',null,'i'),b=el('button',(linked?'🔗 ':'📁 ')+it.name,linked?null:()=>pick(k,p),s.sel===p?'sel':'');
-   b.disabled=linked;const o=el('button','▸',()=>go(k,p));o.setAttribute('aria-label','Apri '+it.name);row.append(b,o);nodes.push(row)}
-  $(k).replaceChildren(...nodes)})}
-load('l');load('r');
+function stop(){sel=null;ln.setAttribute('visibility','hidden');draw()}
+async function connect(k,p){if(!sel||sel.k===k)return;const b={a:'link'};b[k==='l'?'local':'cloud']=p;b[sel.k==='l'?'local':'cloud']=sel.p;stop();await api(b);load('l')}
+function dot(k,p,on){const d=el('button','d'+(on?' on':sel&&sel.k===k&&sel.p===p?' sel':''));d.setAttribute('aria-label','Collega '+p);if(on)return d;d.dataset.k=k;d.dataset.p=p;
+ d.onpointerdown=e=>{e.preventDefault();if(sel&&sel.k!==k)return connect(k,p);const r=d.getBoundingClientRect();sel={k,p};
+  for(const[a,v]of[['x1',r.x+9],['y1',r.y+9],['x2',r.x+9],['y2',r.y+9]])ln.setAttribute(a,v);ln.setAttribute('visibility','visible');document.querySelectorAll('.d.sel').forEach(x=>x.classList.remove('sel'));d.classList.add('sel');d.releasePointerCapture(e.pointerId)};
+ d.onclick=e=>{if(e.detail===0)sel&&sel.k!==k?connect(k,p):(sel={k,p},draw())};return d}
+onpointermove=e=>{if(sel){ln.setAttribute('x2',e.clientX);ln.setAttribute('y2',e.clientY)}};
+onpointerup=e=>{const d=document.elementFromPoint(e.clientX,e.clientY);if(sel&&d&&d.dataset.k)connect(d.dataset.k,d.dataset.p)};
+onkeydown=e=>{if(e.key==='Escape')stop()};onscroll=()=>sel&&stop();
+function row(k,name,p,dir,linked){const c=el('div','c');if(name===undefined)return c;const n=el('button','n',(dir?'📁  ':'📄  ')+name,dir?()=>open_(k,p):null);c.append(n,el('span','t',dir?'Cartella':'File'));
+ if(dir){const d=dot(k,p,linked);k==='l'?c.append(d):c.prepend(d)}return c}
+function head(k){const s=S[k],h=el('div','c h'),a=el('div'),z=el('div');const back=el('button','b','‹',()=>nav(k,-1)),fw=el('button','b','›',()=>nav(k,1));back.disabled=!s.i;fw.disabled=s.i>=s.hist.length-1;
+ a.append(back,fw,' ',el('b','',s.name),el('span','t',' / '+path(k)));z.append(el('button','b','+ Cartella',()=>mk(k)));h.append(a,z);return h}
+function draw(){const g=$('g');g.replaceChildren(head('l'),el('span'),head('r'));
+ for(const[a,b]of links){const x=el('button','lk','🔗︎',()=>unlink(a,b));x.title='Scollega';x.setAttribute('aria-label','Scollega '+a);g.append(row('l',a,a,true,true),x,row('r',b,b,true,true))}
+ const[L,R]=['l','r'].map((k,i)=>S[k].items.filter(it=>!links.some(x=>x[i]===full(k,it.name))));
+ for(let n=0;n<Math.max(L.length,R.length);n++){const c=(k,it)=>it?row(k,it.name,full(k,it.name),it.dir):row(k);g.append(c('l',L[n]),el('span'),c('r',R[n]))}}
+draw();load('l');load('r');
 </script>
