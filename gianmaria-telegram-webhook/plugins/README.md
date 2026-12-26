@@ -77,9 +77,23 @@ Il plugin gira dentro l'app e ha accesso alla rete: installa solo plugin di cui 
 
 ## Pulsanti inviati dall'esterno (`POST /send`)
 
-`/send` accetta `"buttons"` (righe di `{"text", "data"}` o `{"text", "url"}`) e due modi per gestire il clic:
+`/send` accetta `"buttons"` (righe di pulsanti) e ogni pulsante può avere la sua azione:
 
-- `"plugin": "conferma"`: il clic arriva a `on_callback(ctx)` di quel plugin, con `ctx.data` = il `data` del pulsante (max 64 byte con il comando).
-- `"callback_url": "http://..."`: l'app invia la scelta a quell'indirizzo con un POST JSON
-  `{request_id, data, label, text, user_id, chat_id, message_id}`, firmato con l'intestazione `X-Signature: sha256=<HMAC-SHA256 del corpo con la chiave API>`.
-  Risponde la prima persona che clicca, poi i pulsanti diventano "✅ <scelta>". Se la consegna fallisce si può cliccare di nuovo.
+```json
+{"text": "Spengo la luce?",
+ "buttons": [[
+   {"text": "Sì", "data": "si", "callback_url": "http://192.168.1.50:8080/luce/spegni"},
+   {"text": "No", "data": "no", "callback_url": "http://192.168.1.50:8080/luce/lascia"}]]}
+```
+
+- `"callback_url"` del pulsante: al clic l'app invia la scelta a quell'indirizzo con un POST JSON
+  `{request_id, data, label, text, user_id, chat_id, message_id}`, firmato con l'intestazione
+  `X-Signature: sha256=<HMAC-SHA256 del corpo con la chiave API>`. Con `"method": "GET"` non c'è corpo: arrivano le
+  intestazioni `X-Request-Id`, `X-Answer` (codificata URL) e `X-Signature` = HMAC-SHA256 di `<request_id>.<data>`.
+  Un `"callback_url"` a livello di richiesta vale per i pulsanti che non hanno il proprio.
+- `"plugin": "conferma"` (a livello di richiesta, al posto dei `callback_url`): il clic arriva a `on_callback(ctx)` di quel
+  plugin, con `ctx.data` = il `data` del pulsante (max 64 byte con il comando).
+- `{"text": "Apri", "url": "https://..."}`: pulsante che apre un link.
+
+Risponde la prima persona che clicca, poi i pulsanti diventano "✅ <scelta>". Se la consegna fallisce si può cliccare di
+nuovo. Le richieste restano valide 7 giorni.

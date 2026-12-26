@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -528,14 +529,16 @@ REQUESTS_PATH = os.path.join(DATA_DIR, "requests.json")
 REQUEST_TTL = 7 * 86400
 
 
+URL_RE = r"https?://\S{3,500}"
+
+
 def parse_send_buttons(data):
-    """Valida i pulsanti di /send. Restituisce (tastiera, scelte, url, id) oppure solleva ValueError.
-    - con "plugin": il clic va a on_callback di quel plugin (dati: comando:dati, max 64 byte);
-    - con "callback_url": il clic viene inviato a quell'URL (scelte salvate in requests.json)."""
-    buttons, plugin_name, url = data.get("buttons"), data.get("plugin"), data.get("callback_url")
-    if plugin_name and url:
-        raise ValueError('usa "plugin" oppure "callback_url", non entrambi')
-    if url is not None and not (isinstance(url, str) and re.fullmatch(r"https?://\S{3,500}", url)):
+    """Valida i pulsanti di /send. Restituisce (tastiera, scelte, id) oppure solleva ValueError.
+    Ogni pulsante con "data" può avere il proprio "callback_url" (e "method": "POST" o "GET"): il clic viene
+    inviato a quell'indirizzo. "callback_url" a livello di richiesta vale per i pulsanti che non hanno il proprio.
+    In alternativa "plugin": il clic va a on_callback di quel plugin (dati: comando:dati, max 64 byte)."""
+    buttons, plugin_name, default_url = data.get("buttons"), data.get("plugin"), data.get("callback_url")
+    if default_url is not None and not (isinstance(default_url, str) and re.fullmatch(URL_RE, default_url)):
         raise ValueError("callback_url deve essere un indirizzo http o https")
     cmd = None
     if plugin_name:
@@ -552,44 +555,59 @@ def parse_send_buttons(data):
         for b in row:
             if not isinstance(b, dict) or not isinstance(b.get("text"), str) or not 0 < len(b["text"]) <= 64:
                 raise ValueError('ogni pulsante ha bisogno di "text" (1-64 caratteri)')
-            if isinstance(b.get("url"), str) and re.fullmatch(r"https?://\S{3,500}", b["url"]):
+            if isinstance(b.get("url"), str) and re.fullmatch(URL_RE, b["url"]):
                 out.append({"text": b["text"], "url": b["url"]})
-            elif "data" in b:
-                d = str(b["data"])
-                if cmd:
-                    cd = f"{cmd}:{d}"
-                    if len(cd.encode()) > 64:
-                        raise ValueError("dati del pulsante troppo lunghi (max 64 byte con il comando del plugin)")
-                elif url:
-                    k = str(len(choices))
-                    choices[k] = {"text": b["text"], "data": d[:500]}
-                    cd = f"r:{rid}.{k}"
-                else:
-                    raise ValueError('i pulsanti con "data" richiedono "plugin" oppure "callback_url"')
-                out.append({"text": b["text"], "callback_data": cd})
-            else:
+                continue
+            if "data" not in b:
                 raise ValueError('ogni pulsante ha bisogno di "data" oppure "url"')
+            d, own = str(b["data"]), b.get("callback_url")
+            if own is not None and not (isinstance(own, str) and re.fullmatch(URL_RE, own)):
+                raise ValueError(f'callback_url del pulsante "{b["text"]}" non valido')
+            target, method = own or default_url, str(b.get("method", "POST")).upper()
+            if method not in ("GET", "POST"):
+                raise ValueError('"method" può essere GET o POST')
+            if cmd:
+                if target:
+                    raise ValueError('usa "plugin" oppure "callback_url", non entrambi')
+                cd = f"{cmd}:{d}"
+                if len(cd.encode()) > 64:
+                    raise ValueError("dati del pulsante troppo lunghi (max 64 byte con il comando del plugin)")
+            elif target:
+                k = str(len(choices))
+                choices[k] = {"text": b["text"], "data": d[:500], "url": target, "method": method}
+                cd = f"r:{rid}.{k}"
+            else:
+                raise ValueError(f'il pulsante "{b["text"]}" richiede "callback_url" (o "plugin")')
+            out.append({"text": b["text"], "callback_data": cd})
         out_rows.append(out)
-    return {"inline_keyboard": out_rows}, choices, url, rid
+    return {"inline_keyboard": out_rows}, choices, rid
 
 
-def save_request(rid, url, choices, text):
+def save_request(rid, choices, text):
     with locked_json(REQUESTS_PATH, dict) as reqs:
         now = time.time()
         for r in [r for r, v in reqs.items() if v.get("expires", 0) < now]:
             del reqs[r]
         if len(reqs) >= 500:
             raise ValueError("troppe richieste in attesa di risposta")
-        reqs[rid] = {"url": url, "choices": choices, "text": text[:200], "expires": now + REQUEST_TTL,
-                     "answered": None}
+        reqs[rid] = {"choices": choices, "text": text[:200], "expires": now + REQUEST_TTL, "answered": None}
 
 
-def post_signed(url, body):
-    """POST JSON firmato: X-Signature = sha256 HMAC del corpo con la chiave API."""
-    raw = json.dumps(body).encode()
-    sig = hmac.new((get_api_key() or "").encode(), raw, hashlib.sha256).hexdigest()
-    req = urllib.request.Request(url, data=raw, headers={
-        "Content-Type": "application/json", "X-Signature": "sha256=" + sig, "User-Agent": "umbrel-telegram-webhook"})
+def post_signed(url, body, method="POST", rid="", data=""):
+    """Consegna la scelta firmata con la chiave API.
+    POST: corpo JSON, X-Signature = sha256 HMAC del corpo.
+    GET: nessun corpo; intestazioni X-Request-Id e X-Answer (codificata URL), X-Signature = HMAC di '<id>.<dati>'."""
+    key = (get_api_key() or "").encode()
+    headers = {"User-Agent": "umbrel-telegram-webhook"}
+    if method == "GET":
+        sig = hmac.new(key, f"{rid}.{data}".encode(), hashlib.sha256).hexdigest()
+        headers.update({"X-Request-Id": rid, "X-Answer": urllib.parse.quote(str(data)), "X-Signature": "sha256=" + sig})
+        req = urllib.request.Request(url, headers=headers)
+    else:
+        raw = json.dumps(body).encode()
+        sig = hmac.new(key, raw, hashlib.sha256).hexdigest()
+        headers.update({"Content-Type": "application/json", "X-Signature": "sha256=" + sig})
+        req = urllib.request.Request(url, data=raw, headers=headers)
     with urllib.request.urlopen(req, timeout=10) as r:
         return r.status
 
@@ -616,12 +634,13 @@ def handle_request_reply(token, cq, payload):
         if not choice:
             return answer("Scelta non valida", True)
         req["answered"] = {"by": user.get("id"), "at": now}
-        url, text = req["url"], req.get("text", "")
+        url, method, text = choice.get("url") or req.get("url"), choice.get("method", "POST"), req.get("text", "")
     chat_id = (msg.get("chat") or {}).get("id")
     try:
         delivered = 200 <= post_signed(url, {
             "request_id": rid, "data": choice["data"], "label": choice["text"], "text": text,
-            "user_id": user.get("id"), "chat_id": chat_id, "message_id": msg.get("message_id")}) < 300
+            "user_id": user.get("id"), "chat_id": chat_id, "message_id": msg.get("message_id")},
+            method, rid, choice["data"]) < 300
     except Exception as e:
         print(f"ERRORE consegna della risposta a {url}: {e}", flush=True)
         delivered = False
@@ -1064,12 +1083,12 @@ class Handler(BaseHTTPRequestHandler):
         if not targets:
             return self.send_json(409, {"ok": False, "error": "Nessun utente autorizzato"})
         payload = {"text": text}
-        rid = choices = url = None
+        rid = choices = None
         if data.get("buttons") is not None:
             try:
-                markup, choices, url, rid = parse_send_buttons(data)
+                markup, choices, rid = parse_send_buttons(data)
                 if choices:
-                    save_request(rid, url, choices, text)
+                    save_request(rid, choices, text)
             except ValueError as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
             payload["reply_markup"] = markup
