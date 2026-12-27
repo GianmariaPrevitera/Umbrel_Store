@@ -42,7 +42,7 @@ while true; do
       mkdir -p "/Onedrive/$l" "$(dirname "$C/root/$r")" && ln -sfn "/Onedrive/$l" "$C/root/$r"
     done <<< "$cur"
     printf '%s\n' "$cur" > $C/applied
-    $OD --confdir $C --syncdir $C/root --monitor $extra > $C/log 2>&1 &
+    stdbuf -oL -eL $OD --confdir $C --syncdir $C/root --monitor $extra > $C/log 2>&1 &
     PID=$!
   fi
   sleep 15 & wait $!

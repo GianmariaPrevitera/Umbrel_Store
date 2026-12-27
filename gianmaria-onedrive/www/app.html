@@ -9,8 +9,9 @@
 .d{width:18px;height:18px;flex:none;border-radius:50%;border:3px solid #fff;background:#fff;padding:0;cursor:crosshair;touch-action:none}
 .d.on{background:#0b3cff}.d.sel{background:#000}
 .lk{align-self:center;background:none;border:0;font-size:1.4rem;color:#2f63ff;cursor:pointer;padding:0}.lk:hover,.lk:focus-visible{color:#f55;text-decoration:line-through}
-#sv{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none}#err{color:#f66}
+#sv{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none}#err{color:#f66}#st{display:flex;gap:.5rem;align-items:center}#log{margin:.3rem 0 1rem;font-size:.8rem;color:#999;overflow-wrap:anywhere}summary{cursor:pointer}
 </style>
+<p id="st" role="status"></p><details id="log"><summary>Attività recente</summary><div id="act"></div></details>
 <p id="err" role="alert"></p><div id="g"></div><svg id="sv"><line stroke="#3b9bff" stroke-width="2" visibility="hidden"/></svg>
 <script>
 const S={l:{name:'Files · Home',hist:[''],i:0,items:[]},r:{name:'☁️ OneDrive',hist:[''],i:0,items:[]}};
@@ -19,16 +20,16 @@ const path=k=>S[k].hist[S[k].i],full=(k,n)=>path(k)?path(k)+'/'+n:n;
 function el(t,cls,text,fn){const e=document.createElement(t);if(cls)e.className=cls;if(text)e.textContent=text;if(fn)e.onclick=fn;return e}
 async function call(url,body){$('err').textContent='';const res=await fetch(url,{method:'POST',headers:{'X-App':'1'},body});const j=await res.json().catch(()=>({error:'Errore del server (file troppo grande?)'}));if(!res.ok||j.error){$('err').textContent=j.error;throw j.error}return j}
 const api=o=>call('api.php',JSON.stringify(o));
-async function load(k){const p=path(k),j=await api({a:'list',side:k,path:p});if(p!==path(k))return;S[k].items=j.items;links=j.links;draw()}
+async function load(k){const p=path(k);S[k].busy=true;draw();let j;try{j=await api({a:'list',side:k,path:p})}finally{S[k].busy=false;draw()}if(p!==path(k))return;S[k].items=j.items;links=j.links;draw()}
 function nav(k,d){S[k].i+=d;S[k].items=[];draw();load(k)}
 function open_(k,p){S[k].hist.splice(S[k].i+1,9e9,p);nav(k,1)}
 async function mk(k){const name=prompt('Nome della nuova cartella');if(!name)return;await api({a:'mkdir',side:k,path:path(k),name});load(k)}
-async function unlink(a,b){if(!confirm('Scollegare? I file restano da entrambe le parti.'))return;await api({a:'unlink',local:a,cloud:b});load('l')}
+async function unlink(a,b){if(!confirm('Scollegare? I file restano da entrambe le parti.'))return;await api({a:'unlink',local:a,cloud:b});load('l');status()}
 function stop(){sel=null;ln.setAttribute('visibility','hidden');draw()}
-async function connect(k,p){if(!sel||sel.k===k)return;const b={a:'link'};b[k==='l'?'local':'cloud']=p;b[sel.k==='l'?'local':'cloud']=sel.p;stop();await api(b);load('l')}
+async function connect(k,p){if(!sel||sel.k===k)return;const b={a:'link'};b[k==='l'?'local':'cloud']=p;b[sel.k==='l'?'local':'cloud']=sel.p;stop();if(!confirm('Sincronizzare Home/'+b.local+' ↔ OneDrive/'+b.cloud+'?\nVale in entrambe le direzioni, eliminazioni comprese.'))return;await api(b);load('l');status()}
 function dot(k,p,on){const d=el('button','d'+(on?' on':sel&&sel.k===k&&sel.p===p?' sel':''));d.setAttribute('aria-label','Collega '+p);if(on)return d;d.dataset.k=k;d.dataset.p=p;
  d.onpointerdown=e=>{e.preventDefault();if(sel&&sel.k!==k)return connect(k,p);const r=d.getBoundingClientRect();sel={k,p};
-  for(const[a,v]of[['x1',r.x+9],['y1',r.y+9],['x2',r.x+9],['y2',r.y+9]])ln.setAttribute(a,v);ln.setAttribute('visibility','visible');document.querySelectorAll('.d.sel').forEach(x=>x.classList.remove('sel'));d.classList.add('sel');d.releasePointerCapture(e.pointerId)};
+  for(const[a,v]of[['x1',r.x+9],['y1',r.y+9],['x2',r.x+9],['y2',r.y+9]])ln.setAttribute(a,v);ln.setAttribute('visibility','visible');document.querySelectorAll('.d.sel').forEach(x=>x.classList.remove('sel'));d.classList.add('sel');hint();d.releasePointerCapture(e.pointerId)};
  d.onclick=e=>{if(e.detail===0)sel&&sel.k!==k?connect(k,p):(sel={k,p},draw())};return d}
 onpointermove=e=>{if(sel){ln.setAttribute('x2',e.clientX);ln.setAttribute('y2',e.clientY)}};
 onpointerup=e=>{const d=document.elementFromPoint(e.clientX,e.clientY);if(sel&&d&&d.dataset.k)connect(d.dataset.k,d.dataset.p)};
@@ -40,6 +41,10 @@ function head(k){const s=S[k],h=el('div','c h'),a=el('div'),z=el('div');const ba
 function draw(){const g=$('g');g.replaceChildren(head('l'),el('span'),head('r'));
  for(const[a,b]of links){const x=el('button','lk','🔗︎',()=>unlink(a,b));x.title='Scollega';x.setAttribute('aria-label','Scollega '+a);g.append(row('l',a,a,true,true),x,row('r',b,b,true,true))}
  const[L,R]=['l','r'].map((k,i)=>S[k].items.filter(it=>!links.some(x=>x[i]===full(k,it.name))));
- for(let n=0;n<Math.max(L.length,R.length);n++){const c=(k,it)=>it?row(k,it.name,full(k,it.name),it.dir):row(k);g.append(c('l',L[n]),el('span'),c('r',R[n]))}}
-draw();load('l');load('r');
+ for(let n=0;n<Math.max(L.length,R.length);n++){const c=(k,it)=>it?row(k,it.name,full(k,it.name),it.dir):row(k);g.append(c('l',L[n]),el('span'),c('r',R[n]))}
+ const e=['l','r'].map((k,i)=>el('div','c t',S[k].busy?'Caricamento…':[L,R][i].length||links.length?'':'Cartella vuota'));g.append(e[0],el('span'),e[1]);hint()}
+function hint(){const h=$('st');h.textContent=sel?'👉 Ora scegli una cartella '+(sel.k==='l'?'su OneDrive':'su Umbrel')+' (Esc per annullare)':h.dataset.s||''}
+async function status(){const j=await api({a:'status'});$('st').dataset.s={idle:'Per iniziare collega due cartelle: clicca i due pallini o trascina da uno all’altro.',busy:'🔄 Sincronizzazione in corso…',ok:'✅ Tutto aggiornato',error:'⚠️ Ci sono errori: apri Attività recente'}[j.state];
+ $('act').replaceChildren(...(j.recent.length?j.recent:['Nessuna attività']).map(t=>el('div','',t)));hint()}
+draw();load('l');load('r');status();setInterval(()=>document.hidden||status(),5000);
 </script>

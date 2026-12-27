@@ -70,8 +70,8 @@ def delete_config():
 
 
 # ---------- Telegram ----------
-from plugin_api import (RESULT_PREFIX, locked_json, pending_take, pop_due_schedules, purge_plugin,  # noqa: E402
-                        tg)
+from plugin_api import (RESULT_PREFIX, add_schedule, locked_json, pending_take, pop_due_schedules,  # noqa: E402
+                        purge_plugin, tg)
 
 
 # ---------- gestione plugin ----------
@@ -530,16 +530,92 @@ REQUEST_TTL = 7 * 86400
 
 
 URL_RE = r"https?://\S{3,500}"
+UNITS = {"s": 1, "m": 60, "h": 3600, "g": 86400, "d": 86400}
+ACTION_KEYS = ("actions", "action", "callback_url", "callback")
+
+
+def parse_duration(v):
+    """Durata in secondi: numero o testo come "30s", "10m", "2h", "1g" (g/d = giorni). Da 5 s a 30 giorni."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        sec = float(v)
+    else:
+        m = re.fullmatch(r"\s*(\d+)\s*([smhgd])\s*", str(v), re.I)
+        if not m:
+            raise ValueError('durata non valida (esempi: "30s", "10m", "2h", "1g")')
+        sec = int(m[1]) * UNITS[m[2].lower()]
+    if not 5 <= sec <= 30 * 86400:
+        raise ValueError("la durata deve essere tra 5 secondi e 30 giorni")
+    return sec
+
+
+def parse_actions(raw, method="POST"):
+    """Azioni di un pulsante (una o una lista, eseguite in ordine). Ogni azione è:
+    - un indirizzo http/https (o {"http": url, "method": "GET"|"POST", "body": {...}}): chiamata HTTP firmata;
+    - un /comando di un plugin abilitato (o {"command": "/promemoria 10m ..."}): eseguito come se lo scrivesse chi clicca;
+    - {"remind": "1h", "text": "...", "ask_again": true}: promemoria (e, con ask_again, la domanda viene riproposta);
+    - {"send": "testo"}: messaggio nella chat."""
+    items = raw if isinstance(raw, list) else [raw]
+    if not 0 < len(items) <= 10:
+        raise ValueError("da 1 a 10 azioni per pulsante")
+    out = []
+    for a in items:
+        if isinstance(a, str):
+            a = a.strip()
+            if re.fullmatch(URL_RE, a):
+                a = {"http": a, "method": method}
+            elif re.fullmatch(r"/\w{1,32}(\s.{0,300})?", a, re.S):
+                a = {"command": a}
+            else:
+                raise ValueError(f'azione non riconosciuta: "{a[:40]}" (serve un indirizzo http/https oppure un /comando)')
+        if not isinstance(a, dict):
+            raise ValueError("azione non valida")
+        kinds = [k for k in ("http", "command", "remind", "send") if k in a]
+        if len(kinds) != 1:
+            raise ValueError('ogni azione ha una sola chiave tra "http", "command", "remind" e "send"')
+        kind = kinds[0]
+        if kind == "http":
+            if not (isinstance(a["http"], str) and re.fullmatch(URL_RE, a["http"])):
+                raise ValueError("http: indirizzo non valido")
+            m = str(a.get("method", method)).upper()
+            if m not in ("GET", "POST"):
+                raise ValueError('"method" può essere GET o POST')
+            act = {"http": a["http"], "method": m}
+            if "body" in a:
+                if m == "GET" or len(json.dumps(a["body"])) > 2000:
+                    raise ValueError('"body" solo con POST e al massimo 2 KB')
+                act["body"] = a["body"]
+        elif kind == "command":
+            mt = re.fullmatch(r"/(\w{1,32})(?:\s+(.{0,300}))?", str(a["command"]).strip(), re.S)
+            if not mt:
+                raise ValueError("command: serve un /comando")
+            plugin = find_plugin(mt[1].lower())
+            if not (plugin and hook_defined(plugin, "run")):
+                raise ValueError(f"command: il plugin /{mt[1]} non è abilitato")
+            act = {"command": str(a["command"]).strip()}
+        elif kind == "remind":
+            text = a.get("text")
+            ask = a.get("ask_again") is True
+            if text is not None and not (isinstance(text, str) and len(text) <= 200):
+                raise ValueError('remind: "text" al massimo 200 caratteri')
+            if not text and not ask:
+                raise ValueError('remind: serve "text" oppure "ask_again": true')
+            act = {"remind": parse_duration(a["remind"]), "text": text or "", "ask_again": ask}
+        else:
+            if not (isinstance(a["send"], str) and 0 < len(a["send"]) <= 4000):
+                raise ValueError("send: serve un testo (1-4000 caratteri)")
+            act = {"send": a["send"]}
+        out.append(act)
+    return out
 
 
 def parse_send_buttons(data):
     """Valida i pulsanti di /send. Restituisce (tastiera, scelte, id) oppure solleva ValueError.
-    Ogni pulsante con "data" può avere il proprio "callback_url" (e "method": "POST" o "GET"): il clic viene
-    inviato a quell'indirizzo. "callback_url" a livello di richiesta vale per i pulsanti che non hanno il proprio.
+    Ogni pulsante con "data" ha le sue azioni ("actions", oppure "action" / "callback_url" / "callback"):
+    vedi parse_actions. Le azioni a livello di richiesta valgono per i pulsanti che non hanno le proprie.
     In alternativa "plugin": il clic va a on_callback di quel plugin (dati: comando:dati, max 64 byte)."""
-    buttons, plugin_name, default_url = data.get("buttons"), data.get("plugin"), data.get("callback_url")
-    if default_url is not None and not (isinstance(default_url, str) and re.fullmatch(URL_RE, default_url)):
-        raise ValueError("callback_url deve essere un indirizzo http o https")
+    buttons, plugin_name = data.get("buttons"), data.get("plugin")
+    default_raw = next((data[k] for k in ACTION_KEYS if k in data), None)
+    default = parse_actions(default_raw) if default_raw is not None else None
     cmd = None
     if plugin_name:
         plugin = find_plugin(str(plugin_name).lstrip("/").lower())
@@ -560,37 +636,58 @@ def parse_send_buttons(data):
                 continue
             if "data" not in b:
                 raise ValueError('ogni pulsante ha bisogno di "data" oppure "url"')
-            d, own = str(b["data"]), b.get("callback_url")
-            if own is not None and not (isinstance(own, str) and re.fullmatch(URL_RE, own)):
-                raise ValueError(f'callback_url del pulsante "{b["text"]}" non valido')
-            target, method = own or default_url, str(b.get("method", "POST")).upper()
-            if method not in ("GET", "POST"):
-                raise ValueError('"method" può essere GET o POST')
+            d = str(b["data"])
+            own_raw = next((b[k] for k in ACTION_KEYS if k in b), None)
+            try:
+                actions = parse_actions(own_raw, str(b.get("method", "POST")).upper()) if own_raw is not None else default
+            except ValueError as e:
+                raise ValueError(f'pulsante "{b["text"]}": {e}')
             if cmd:
-                if target:
-                    raise ValueError('usa "plugin" oppure "callback_url", non entrambi')
+                if actions:
+                    raise ValueError('usa "plugin" oppure le azioni dei pulsanti, non entrambi')
                 cd = f"{cmd}:{d}"
                 if len(cd.encode()) > 64:
                     raise ValueError("dati del pulsante troppo lunghi (max 64 byte con il comando del plugin)")
-            elif target:
+            elif actions:
                 k = str(len(choices))
-                choices[k] = {"text": b["text"], "data": d[:500], "url": target, "method": method}
+                choices[k] = {"text": b["text"], "data": d[:500], "actions": actions}
                 cd = f"r:{rid}.{k}"
             else:
-                raise ValueError(f'il pulsante "{b["text"]}" richiede "callback_url" (o "plugin")')
+                raise ValueError(f'il pulsante "{b["text"]}" richiede delle azioni (o "plugin")')
             out.append({"text": b["text"], "callback_data": cd})
         out_rows.append(out)
     return {"inline_keyboard": out_rows}, choices, rid
 
 
-def save_request(rid, choices, text):
+def save_request(rid, choices, text, body=None):
+    """Salva le scelte di una richiesta. `body` (la richiesta originale) serve a riproporre la domanda ("ask_again")."""
+    keep = {k: body[k] for k in ("text", "buttons", "callback_url", "callback", "action", "actions", "parse_mode")
+            if body and k in body}
+    if len(json.dumps(keep)) > 20000:
+        keep = None
     with locked_json(REQUESTS_PATH, dict) as reqs:
         now = time.time()
         for r in [r for r, v in reqs.items() if v.get("expires", 0) < now]:
             del reqs[r]
         if len(reqs) >= 500:
             raise ValueError("troppe richieste in attesa di risposta")
-        reqs[rid] = {"choices": choices, "text": text[:200], "expires": now + REQUEST_TTL, "answered": None}
+        reqs[rid] = {"choices": choices, "text": text[:200], "body": keep or None,
+                     "expires": now + REQUEST_TTL, "answered": None}
+
+
+def send_request(cfg, chat_id, body, thread_id=None):
+    """Invia un messaggio con i suoi pulsanti (come /send) a una chat."""
+    payload = {"chat_id": chat_id, "text": body["text"]}
+    if thread_id:
+        payload["message_thread_id"] = thread_id
+    if body.get("parse_mode") in ("HTML", "MarkdownV2"):
+        payload["parse_mode"] = body["parse_mode"]
+    if body.get("buttons") is not None:
+        markup, choices, rid = parse_send_buttons(body)
+        if choices:
+            save_request(rid, choices, body["text"], body)
+        payload["reply_markup"] = markup
+    return tg(cfg["token"], "sendMessage", payload)
 
 
 def post_signed(url, body, method="POST", rid="", data=""):
@@ -612,8 +709,39 @@ def post_signed(url, body, method="POST", rid="", data=""):
         return r.status
 
 
+def run_action(token, act, ctx):
+    """Esegue una azione di un pulsante. `ctx`: request_id, choice, user, chat_id, thread_id, message, text, body."""
+    chat_id, thread, user = ctx["chat_id"], ctx["thread_id"], ctx["user"]
+    if "http" in act:
+        payload = act["body"] if "body" in act else {
+            "request_id": ctx["rid"], "data": ctx["choice"]["data"], "label": ctx["choice"]["text"],
+            "text": ctx["text"], "user_id": user.get("id"), "chat_id": chat_id,
+            "message_id": ctx["message"].get("message_id")}
+        return 200 <= post_signed(act["http"], payload, act["method"], ctx["rid"], ctx["choice"]["data"]) < 300
+    if "command" in act:
+        mt = re.fullmatch(r"/(\w+)(?:\s+(.*))?", act["command"], re.S)
+        plugin = find_plugin(mt[1].lower())
+        if not (plugin and hook_defined(plugin, "run")):
+            print(f"Azione {act['command']}: plugin non abilitato", flush=True)
+            return False
+        fake = {"message_id": ctx["message"].get("message_id"), "chat": {"id": chat_id}, "from": user,
+                "text": act["command"]}
+        res = invoke(plugin, "run", token, chat_id=chat_id, thread_id=thread, user=user, args=mt[2] or "", message=fake)
+        report(token, chat_id, thread, plugin, res, "/" + plugin["command"])
+        return bool(res.get("ok"))
+    if "remind" in act:
+        data = {"text": act["text"]}
+        if act["ask_again"] and ctx["body"]:
+            data["resend"] = ctx["body"]
+        add_schedule("_app", chat_id, thread, user.get("id"), time.time() + act["remind"], data)
+        return True
+    if "send" in act:
+        return bool(say(token, chat_id, thread, act["send"]).get("ok"))
+    return False
+
+
 def handle_request_reply(token, cq, payload):
-    """Clic su un pulsante di /send con callback_url: la scelta viene inviata a quell'URL."""
+    """Clic su un pulsante di /send: esegue in ordine le azioni di quel pulsante."""
     def answer(text, alert=False):
         tg(token, "answerCallbackQuery", {"callback_query_id": cq["id"], "text": text, "show_alert": alert})
 
@@ -634,26 +762,38 @@ def handle_request_reply(token, cq, payload):
         if not choice:
             return answer("Scelta non valida", True)
         req["answered"] = {"by": user.get("id"), "at": now}
-        url, method, text = choice.get("url") or req.get("url"), choice.get("method", "POST"), req.get("text", "")
-    chat_id = (msg.get("chat") or {}).get("id")
-    try:
-        delivered = 200 <= post_signed(url, {
-            "request_id": rid, "data": choice["data"], "label": choice["text"], "text": text,
-            "user_id": user.get("id"), "chat_id": chat_id, "message_id": msg.get("message_id")},
-            method, rid, choice["data"]) < 300
-    except Exception as e:
-        print(f"ERRORE consegna della risposta a {url}: {e}", flush=True)
-        delivered = False
-    if not delivered:  # si può riprovare a cliccare
+        # richieste salvate dalle versioni precedenti: un solo URL
+        actions = choice.get("actions") or [
+            {"http": choice.get("url") or req.get("url"), "method": choice.get("method", "POST")}]
+        text, body = req.get("text", ""), req.get("body")
+    answer("Ricevuto ✅")  # subito: le azioni possono richiedere tempo
+    chat_id, thread = (msg.get("chat") or {}).get("id"), thread_of(msg)
+    ctx = {"rid": rid, "choice": choice, "user": user, "chat_id": chat_id, "thread_id": thread,
+           "message": msg, "text": text, "body": body}
+    done, failed = 0, None
+    for i, act in enumerate(actions, 1):
+        try:
+            ok = run_action(token, act, ctx)
+        except Exception as e:
+            print(f"ERRORE azione {i} del pulsante '{choice['text']}': {e}", flush=True)
+            ok = False
+        if not ok:
+            failed = i
+            break
+        done += 1
+    if failed and not done:  # niente è stato eseguito: si può riprovare a cliccare
         with locked_json(REQUESTS_PATH, dict) as reqs:
             if rid in reqs:
                 reqs[rid]["answered"] = None
-        return answer("⚠️ Non sono riuscito a inviare la risposta, riprova", True)
-    print(f"Risposta '{choice['data']}' inviata a {url}", flush=True)
+        if chat_id:
+            say(token, chat_id, thread, "⚠️ Non sono riuscito a eseguire l'azione, riprova.")
+        return
+    print(f"Pulsante '{choice['text']}': {done} di {len(actions)} azioni eseguite", flush=True)
     if chat_id and msg.get("message_id"):  # al posto dei pulsanti resta la risposta data
         tg(token, "editMessageReplyMarkup", {"chat_id": chat_id, "message_id": msg["message_id"], "reply_markup": {
-            "inline_keyboard": [[{"text": "✅ " + choice["text"], "callback_data": "r:done"}]]}})
-    answer("Risposta inviata ✅")
+            "inline_keyboard": [[{"text": ("⚠️ " if failed else "✅ ") + choice["text"], "callback_data": "r:done"}]]}})
+    if failed and chat_id:
+        say(token, chat_id, thread, f"⚠️ Azione {failed} di {len(actions)} non riuscita (eseguite: {done}).")
 
 
 def handle_callback(token, cq):
@@ -792,8 +932,28 @@ def handle_update(token, update):
 
 
 # ---------- messaggi programmati ----------
+def run_app_schedule(cfg, item):
+    """Promemoria creati dalle azioni dei pulsanti di /send ({"remind": ...})."""
+    data = item.get("data") or {}
+    chat_id, thread = item["chat_id"], item.get("thread_id")
+    if data.get("text"):
+        say(cfg["token"], chat_id, thread, "⏰ Promemoria: " + data["text"])
+    if data.get("resend"):  # ask_again: la domanda viene riproposta, con nuovi pulsanti
+        try:
+            res = send_request(cfg, chat_id, data["resend"], thread)
+        except ValueError as e:
+            print(f"ERRORE nel riproporre la domanda: {e}", flush=True)
+            return
+        if not res.get("ok"):
+            print(f"ERRORE nel riproporre la domanda: {res.get('description')}", flush=True)
+
+
 def run_schedule(item):
     cfg = load_config()
+    if cfg and item["plugin"] == "_app":
+        if item.get("user_id") in load_acl() and item["chat_id"] not in blocked:
+            run_app_schedule(cfg, item)
+        return
     plugin = plugin_by_name(item["plugin"])
     if not (cfg and plugin and hook_defined(plugin, "on_schedule")):
         return
@@ -1088,7 +1248,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 markup, choices, rid = parse_send_buttons(data)
                 if choices:
-                    save_request(rid, choices, text)
+                    save_request(rid, choices, text, data)
             except ValueError as e:
                 return self.send_json(400, {"ok": False, "error": str(e)})
             payload["reply_markup"] = markup

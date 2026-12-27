@@ -133,6 +133,19 @@ def pop_due_schedules(max_late=86400):
     return due
 
 
+def add_schedule(plugin, chat_id, thread_id, user_id, due, data, repeat=None):
+    """Aggiunge un messaggio programmato. `plugin` può essere "_app" (azioni dei pulsanti di /send)."""
+    with locked_json(SCHEDULES_PATH, _new_schedules) as s:
+        mine = [i for i in s["items"] if i["plugin"] == plugin and i["chat_id"] == chat_id]
+        if len(s["items"]) >= MAX_SCHEDULES or len(mine) >= MAX_SCHEDULES_PER_CHAT:
+            raise ValueError("troppi messaggi programmati")
+        sid = s["next_id"]
+        s["next_id"] += 1
+        s["items"].append({"id": sid, "plugin": plugin, "chat_id": chat_id, "thread_id": thread_id,
+                           "user_id": user_id, "due": due, "repeat": float(repeat) if repeat else None, "data": data})
+    return sid
+
+
 def purge_plugin(name):
     """Dimentica conversazioni e promemoria di un plugin (quando viene disabilitato)."""
     with locked_json(PENDING_PATH, dict) as p:
@@ -401,16 +414,7 @@ class Ctx:
         if self.chat_id is None:
             raise ValueError("schedule() richiede una chat")
         due = time.time() + float(delay) if delay is not None else float(at)
-        with locked_json(SCHEDULES_PATH, _new_schedules) as s:
-            mine = [i for i in s["items"] if i["plugin"] == self._plugin and i["chat_id"] == self.chat_id]
-            if len(s["items"]) >= MAX_SCHEDULES or len(mine) >= MAX_SCHEDULES_PER_CHAT:
-                raise ValueError("troppi messaggi programmati")
-            sid = s["next_id"]
-            s["next_id"] += 1
-            s["items"].append({
-                "id": sid, "plugin": self._plugin, "chat_id": self.chat_id, "thread_id": self.thread_id,
-                "user_id": self.user_id, "due": due, "repeat": float(repeat) if repeat else None, "data": data})
-        return sid
+        return add_schedule(self._plugin, self.chat_id, self.thread_id, self.user_id, due, data, repeat)
 
     def schedules(self):
         """Messaggi programmati di questo plugin per questa chat: [{id, due, repeat, data}]."""

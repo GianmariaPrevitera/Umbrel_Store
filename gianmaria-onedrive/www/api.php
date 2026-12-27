@@ -53,6 +53,17 @@ $a = $in['a'] ?? ''; $side = $in['side'] ?? 'l';
 $path = (string)($in['path'] ?? '');
 if ($path !== '' && !valid($path)) fail('Percorso non valido');
 
+if ($a === 'status') {
+    $log = (string)@file_get_contents('/conf/t/log', false, null, max(0, (int)@filesize('/conf/t/log') - 60000));
+    $done = strrpos($log, 'Sync with Microsoft OneDrive is complete');
+    $start = strrpos($log, 'Starting a sync with Microsoft OneDrive');
+    preg_match_all('/^.*(?:(?:Uploading|Downloading|Deleting|Creating) .*|ERROR.*|failed!)$/m', $log, $m);
+    $recent = array_reverse(array_slice($m[0], -15));
+    $state = !links() ? 'idle' : ($done !== false && ($start === false || $done > $start) ? 'ok' : 'busy');
+    // errori dell'ultimo giro
+    if ($state !== 'idle' && preg_match('/ERROR|failed!/', substr($log, (int)$start))) $state = 'error';
+    exit(json_encode(['state' => $state, 'recent' => $recent]));
+}
 if ($a === 'list') {
     $items = [];
     if ($side === 'l') {
