@@ -1,0 +1,23 @@
+manifestVersion: 1
+id: gianmaria-calendario
+category: files
+name: Calendario Perpetuo
+version: "1.0.0"
+tagline: Ogni mese di ogni anno, con le festività italiane
+description: >-
+  Calendario perpetuo dal 1583 al 9999: vista mese e anno, numero della
+  settimana, festività italiane e Pasqua.
+developer: Gianmaria Previtera
+website: https://github.com/GianmariaPrevitera/Umbrel_Store
+dependencies: []
+repo: https://github.com/GianmariaPrevitera/Umbrel_Store
+support: https://github.com/GianmariaPrevitera/Umbrel_Store/issues
+icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-calendario/icon.svg
+port: 4017
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+submitter: Gianmaria Previtera
+submission: https://github.com/GianmariaPrevitera/Umbrel_Store
+releaseNotes: Prima versione.

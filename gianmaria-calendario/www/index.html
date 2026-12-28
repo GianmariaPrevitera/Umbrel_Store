@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Calendario Perpetuo</title>
+<link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef0f4;--card:#fff;--ink:#17233a;--mute:#6d778a;--red:#c2261f;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#101828;--card:#19243a;--ink:#eef1f7;--mute:#93a0b8;--red:#ff6b61}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:24px 16px}
+nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{font:600 clamp(2rem,7vw,3.5rem) "Bodoni Moda",Georgia,serif;margin:0 auto 0 0}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--mute);border-radius:6px;padding:8px 12px}
+button{cursor:pointer}
+input{width:6.5em}
+#view{margin-top:16px}
+table{width:100%;table-layout:fixed;border-collapse:collapse;background:var(--card);text-align:center}
+caption{font:600 1.2rem "Bodoni Moda",Georgia,serif;padding:8px}
+th,.w{color:var(--mute);font-weight:400;font-size:.8em}
+td,th{padding:4px 0}
+.big td{height:64px;font-size:1.4rem;border-top:1px solid var(--bg)}
+.big .w{font-size:.8rem}
+.r{color:var(--red)}
+.t{background:var(--ink);color:var(--card)}
+.year{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.year caption{cursor:pointer}
+ul{padding:0;list-style:none;line-height:1.8}
+</style>
+</head>
+<body>
+<main>
+<nav>
+  <h1 id="title"></h1>
+  <button id="prev" aria-label="Precedente">‹</button>
+  <button id="now">Oggi</button>
+  <button id="next" aria-label="Successivo">›</button>
+  <select id="month" aria-label="Mese"></select>
+  <input id="year" type="number" min="1583" max="9999" aria-label="Anno">
+  <button id="mode"></button>
+</nav>
+<div id="view"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const M=['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
+const date=(y,m,d)=>{const x=new Date(Date.UTC(2000,0,1));x.setUTCFullYear(y,m,d);return x};
+function easter(y){
+  const a=y%19,b=Math.floor(y/100),c=y%100,h=(19*a+b-Math.floor(b/4)-Math.floor((b-Math.floor((b+8)/25)+1)/3)+15)%30,
+  l=(32+2*(b%4)+2*Math.floor(c/4)-h-c%4)%7,n=h+l-7*Math.floor((a+11*h+22*l)/451)+114;
+  return date(y,Math.floor(n/31)-1,n%31+1);
+}
+function holidays(y){
+  const h={'0-1':'Capodanno','0-6':'Epifania','3-25':'Liberazione','4-1':'Festa del lavoro','5-2':'Festa della Repubblica','7-15':'Ferragosto','10-1':'Ognissanti','11-8':'Immacolata','11-25':'Natale','11-26':'Santo Stefano'};
+  if(y>=2026)h['9-4']='San Francesco';
+  const e=easter(y),add=(d,n)=>h[d.getUTCMonth()+'-'+d.getUTCDate()]=n;
+  add(e,'Pasqua');add(date(y,e.getUTCMonth(),e.getUTCDate()+1),'Lunedì dell’Angelo');
+  return h;
+}
+function week(d){
+  const t=new Date(d);t.setUTCDate(t.getUTCDate()+3-(t.getUTCDay()+6)%7);
+  return 1+Math.floor((t-date(t.getUTCFullYear(),0,1))/6048e5);
+}
+const today=new Date();
+let y=today.getFullYear(),m=today.getMonth(),yearly=false;
+function table(mo,big){
+  const h=holidays(y),off=(date(y,mo,1).getUTCDay()+6)%7,len=date(y,mo+1,0).getUTCDate();
+  let s=`<table class="${big?'big':''}">${big?'':`<caption data-m="${mo}" tabindex="0">${M[mo]}</caption>`}<tr><th>Sett.</th>`+['Lun','Mar','Mer','Gio','Ven','Sab','Dom'].map((d,i)=>`<th class="${i>5?'r':''}">${d}</th>`).join('')+'</tr>';
+  for(let r=1-off;r<=len;r+=7){
+    s+=`<tr><td class="w">${week(date(y,mo,r))}</td>`;
+    for(let i=0;i<7;i++){
+      const d=r+i;
+      if(d<1||d>len){s+='<td></td>';continue}
+      const f=h[mo+'-'+d],t=y==today.getFullYear()&&mo==today.getMonth()&&d==today.getDate();
+      s+=`<td class="${t?'t':f||i==6?'r':''}" title="${f||''}">${d}${f?'<br><small>•</small>':''}</td>`;
+    }
+    s+='</tr>';
+  }
+  return s+'</table>';
+}
+function draw(){
+  $('title').textContent=yearly?y:M[m]+' '+y;
+  $('month').value=m;$('month').hidden=yearly;$('year').value=y;
+  $('mode').textContent=yearly?'Vista mese':'Vista anno';
+  if(yearly)$('view').innerHTML='<div class="year">'+M.map((_,i)=>table(i)).join('')+'</div>';
+  else $('view').innerHTML=table(m,true)+'<ul>'+Object.entries(holidays(y)).map(([k,n])=>[...k.split('-').map(Number),n]).filter(a=>a[0]==m).sort((a,b)=>a[1]-b[1]).map(a=>`<li><b class="r">${a[1]}</b> ${a[2]}</li>`).join('')+'</ul>';
+}
+function step(n){
+  let ny=y,nm=m;
+  if(yearly)ny+=n;else{nm+=n;ny+=Math.floor(nm/12);nm=(nm+12)%12}
+  if(ny>=1583&&ny<=9999){y=ny;m=nm;draw()}
+}
+M.forEach((n,i)=>$('month').add(new Option(n,i)));
+$('prev').onclick=()=>step(-1);
+$('next').onclick=()=>step(1);
+$('now').onclick=()=>{y=today.getFullYear();m=today.getMonth();draw()};
+$('month').onchange=e=>{m=+e.target.value;draw()};
+$('year').onchange=e=>{const v=Math.trunc(+e.target.value);if(v>=1583&&v<=9999)y=v;draw()};
+$('mode').onclick=()=>{yearly=!yearly;draw()};
+$('view').onclick=e=>{if(e.target.dataset.m){m=+e.target.dataset.m;yearly=false;draw()}};
+$('view').onkeydown=e=>{if(e.key=='Enter')e.target.click()};
+onkeydown=e=>{if(!e.target.matches('input,select')){if(e.key=='ArrowLeft')step(-1);if(e.key=='ArrowRight')step(1)}};
+draw();
+</script>
+</body>
+</html>
