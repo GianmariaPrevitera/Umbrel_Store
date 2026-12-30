@@ -3,105 +3,338 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Calendario Perpetuo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,600&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#eef0f4;--card:#fff;--ink:#17233a;--mute:#6d778a;--red:#c2261f;color-scheme:light dark}
-@media(prefers-color-scheme:dark){:root{--bg:#101828;--card:#19243a;--ink:#eef1f7;--mute:#93a0b8;--red:#ff6b61}}
+:root{
+  --bg:#efe8dc;--card:#fbf7f1;--ink:#1c1612;--mute:#6e645a;--line:#e3d9cc;
+  --red:#9d1c1c;--red-soft:#f6e6e1;--hover:rgba(157,28,28,.08);--shadow:0 1px 2px rgba(40,24,12,.05),0 14px 34px rgba(40,24,12,.07);
+  color-scheme:light dark
+}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#12100e;--card:#1c1815;--ink:#f6f0e8;--mute:#b7ab9e;--line:#332c26;--red:#ff8b82;--red-soft:#3a2422;--hover:rgba(255,139,130,.12);--shadow:0 14px 34px rgba(0,0,0,.28)}
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
-main{max-width:980px;margin:auto;padding:24px 16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:28px 18px 40px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px 24px;align-items:end;margin-bottom:18px}
+.eyebrow{margin:0 0 6px;color:var(--red);font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase}
+h1{margin:0;font:600 clamp(2.6rem,7vw,4.4rem)/.92 "Bodoni Moda",Georgia,serif;letter-spacing:-.03em}
+#sub{margin:10px 0 0;color:var(--mute)}
 nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-h1{font:600 clamp(2rem,7vw,3.5rem) "Bodoni Moda",Georgia,serif;margin:0 auto 0 0}
-button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--mute);border-radius:6px;padding:8px 12px}
+.pager{display:flex;gap:6px}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 14px}
 button{cursor:pointer}
-input{width:6.5em}
-#view{margin-top:16px}
-table{width:100%;table-layout:fixed;border-collapse:collapse;background:var(--card);text-align:center}
-caption{font:600 1.2rem "Bodoni Moda",Georgia,serif;padding:8px}
-th,.w{color:var(--mute);font-weight:400;font-size:.8em}
-td,th{padding:4px 0}
-.big td{height:64px;font-size:1.4rem;border-top:1px solid var(--bg)}
-.big .w{font-size:.8rem}
-.r{color:var(--red)}
-.t{background:var(--ink);color:var(--card)}
-.year{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
-.year caption{cursor:pointer}
-ul{padding:0;list-style:none;line-height:1.8}
+button:hover,select:hover,input:hover{border-color:var(--mute)}
+#now,#mode{font-weight:650}
+input{width:5.8rem}
+#view{margin-top:4px}
+.layout{display:grid;gap:16px}
+@media(min-width:900px){.layout{grid-template-columns:minmax(0,1fr) 280px}}
+.card{background:var(--card);border-radius:18px;box-shadow:var(--shadow)}
+.layout>.card{padding:8px 10px 12px}
+.year{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.year .card{padding:8px 8px 6px}
+.year .card.on{box-shadow:inset 0 0 0 2px var(--red),var(--shadow)}
+table{width:100%;border-collapse:collapse;text-align:center}
+.big{table-layout:fixed}
+caption{font:600 1.25rem "Bodoni Moda",Georgia,serif;text-align:left;padding:4px 6px 8px;cursor:pointer}
+caption:hover{color:var(--red)}
+th{color:var(--mute);font-size:.72rem;font-weight:650;letter-spacing:.04em;padding:6px 0}
+td{padding:0}
+.w{color:var(--mute);font-size:.72rem;width:2.4rem}
+.big td.day{height:96px;vertical-align:top;border-top:1px solid var(--line);cursor:pointer}
+.big .n{font:600 1.55rem "Bodoni Moda",Georgia,serif}
+.mini td.day{cursor:pointer;padding:1px 0}
+.mini .n{font:600 .95rem "Bodoni Moda",Georgia,serif}
+.n{display:inline-grid;place-items:center;min-width:1.85em;height:1.85em;margin-top:6px}
+.mini .n{min-width:1.7em;height:1.7em;margin:0}
+.lab{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:2px 4px 0;color:var(--red);font-size:.68rem;line-height:1.15}
+.sun .n,.festa .n,th.sun{color:var(--red)}
+.out .n{color:var(--mute)}
+.out.sun .n,.out.festa .n{color:color-mix(in srgb,var(--red) 58%,var(--mute))}
+.day.today .n{background:var(--ink);color:var(--card);border-radius:999px}
+.sel{background:var(--hover);box-shadow:inset 0 0 0 2px var(--red)}
+.mini .sel{background:transparent;box-shadow:none}
+.mini .sel .n{box-shadow:inset 0 0 0 1.5px var(--red);border-radius:999px}
+.day:hover{background:var(--hover)}
+.mini .day:hover{background:transparent}
+.mini .day:hover .n{background:var(--hover);border-radius:999px}
+.mini .today:hover .n{background:var(--ink)}
+.side{display:flex;flex-direction:column;background:var(--card);border-radius:18px;box-shadow:var(--shadow);padding:16px 16px 12px}
+.kicker{margin:0;color:var(--red);font-size:.75rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase}
+.bigdate{margin:6px 0 0;font:600 clamp(3.4rem,8vw,4.6rem)/.85 "Bodoni Moda",Georgia,serif}
+.yearline,.quiet{color:var(--mute)}
+.yearline{margin:4px 0 0}
+.festa-name{margin:10px 0 0;font-weight:700;color:var(--red)}
+.side h2{margin:22px 0 8px;color:var(--mute);font:700 .72rem/1 system-ui,sans-serif;letter-spacing:.12em;text-transform:uppercase}
+.hols{list-style:none;margin:0;padding:0}
+.jump,.next{width:100%;text-align:left;border-radius:12px}
+.jump{display:flex;gap:10px;align-items:baseline;border:0;background:transparent;padding:7px 6px}
+.jump .dn{width:1.7rem;color:var(--red);font:600 1.35rem "Bodoni Moda",Georgia,serif}
+.jump:hover,.jump.on{background:var(--hover)}
+.next{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:0 0 16px;padding:12px 14px;background:var(--red-soft);border-color:transparent;max-width:340px}
+.side .next{margin:18px 0 4px}
+@media(min-width:900px){.side .next{margin-top:auto}}
+.next strong{font:600 1.35rem "Bodoni Moda",Georgia,serif}
+.next span,.next em{font-style:normal;font-size:.8rem}
+.next span{color:var(--mute)}
+.next em{color:var(--red);font-weight:650}
+footer,.keys{color:var(--mute);font-size:.82rem}
+footer{margin-top:22px}
+.keys{margin:8px 0 0}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+td.day:focus-visible{outline-offset:-3px}
+@media(max-width:560px){
+  .lab{display:none}
+  .big td.day{height:48px}
+  .big .n{font-size:1.15rem;margin-top:4px}
+  main{padding:18px 12px 28px}
+}
+@media print{
+  :root{--bg:#fff;--card:#fff;--ink:#000;--mute:#444;--line:#ccc;--red:#8d1414;--hover:transparent;--shadow:none}
+  nav,.keys,.next{display:none!important}
+  body{background:#fff}
+  .year{grid-template-columns:repeat(3,1fr)}
+  .card,.side{box-shadow:none}
+}
 </style>
 </head>
 <body>
 <main>
-<nav>
-  <h1 id="title"></h1>
-  <button id="prev" aria-label="Precedente">‹</button>
-  <button id="now">Oggi</button>
-  <button id="next" aria-label="Successivo">›</button>
-  <select id="month" aria-label="Mese"></select>
-  <input id="year" type="number" min="1583" max="9999" aria-label="Anno">
-  <button id="mode"></button>
-</nav>
+<header>
+  <div>
+    <p class="eyebrow">Calendario perpetuo</p>
+    <h1 id="title"></h1>
+    <p id="sub"></p>
+  </div>
+  <nav>
+    <div class="pager">
+      <button type="button" id="prev" aria-label="Precedente">‹</button>
+      <button type="button" id="now">Oggi</button>
+      <button type="button" id="next" aria-label="Successivo">›</button>
+    </div>
+    <select id="month" aria-label="Mese"></select>
+    <input id="year" type="number" inputmode="numeric" min="1583" max="9999" aria-label="Anno" autocomplete="off">
+    <button type="button" id="mode" aria-pressed="false"></button>
+  </nav>
+</header>
 <div id="view"></div>
+<p class="keys">Frecce: giorno o anno · Pagina su e giù: mese o anno · T: oggi · V: cambia vista</p>
+<footer>Festività nazionali italiane attuali. San Francesco è festa dal 2026. Calendario gregoriano, dal 1583 al 9999.</footer>
+<p id="live" class="sr" aria-live="polite"></p>
 </main>
 <script>
-const $=id=>document.getElementById(id);
-const M=['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
-const date=(y,m,d)=>{const x=new Date(Date.UTC(2000,0,1));x.setUTCFullYear(y,m,d);return x};
-function easter(y){
-  const a=y%19,b=Math.floor(y/100),c=y%100,h=(19*a+b-Math.floor(b/4)-Math.floor((b-Math.floor((b+8)/25)+1)/3)+15)%30,
-  l=(32+2*(b%4)+2*Math.floor(c/4)-h-c%4)%7,n=h+l-7*Math.floor((a+11*h+22*l)/451)+114;
-  return date(y,Math.floor(n/31)-1,n%31+1);
+const $ = id => document.getElementById(id);
+const MONTHS = ['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
+const DOW = ['Lun','Mar','Mer','Gio','Ven','Sab','Dom'];
+const MIN_Y = 1583, MAX_Y = 9999, KEY = 'calendario-perpetuo';
+const date = (y, m, d) => { const x = new Date(Date.UTC(2000, 0, 1)); x.setUTCFullYear(y, m, d); return x; };
+const dim = (y, m) => date(y, m + 1, 0).getUTCDate();
+const leap = y => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dayMonth = (y, m, d) => new Intl.DateTimeFormat('it-IT', {timeZone:'UTC', day:'numeric', month:'long'}).format(date(y, m, d));
+const longDate = (y, m, d) => new Intl.DateTimeFormat('it-IT', {timeZone:'UTC', weekday:'long', day:'numeric', month:'long', year:'numeric'}).format(date(y, m, d));
+const weekday = (y, m, d) => new Intl.DateTimeFormat('it-IT', {timeZone:'UTC', weekday:'long'}).format(date(y, m, d));
+
+function easter(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - c % 4) % 7;
+  const n = h + l - 7 * Math.floor((a + 11 * h + 22 * l) / 451) + 114;
+  return date(y, Math.floor(n / 31) - 1, n % 31 + 1);
 }
-function holidays(y){
-  const h={'0-1':'Capodanno','0-6':'Epifania','3-25':'Liberazione','4-1':'Festa del lavoro','5-2':'Festa della Repubblica','7-15':'Ferragosto','10-1':'Ognissanti','11-8':'Immacolata','11-25':'Natale','11-26':'Santo Stefano'};
-  if(y>=2026)h['9-4']='San Francesco';
-  const e=easter(y),add=(d,n)=>h[d.getUTCMonth()+'-'+d.getUTCDate()]=n;
-  add(e,'Pasqua');add(date(y,e.getUTCMonth(),e.getUTCDate()+1),'Lunedì dell’Angelo');
+function week(d) {
+  const t = new Date(d.getTime());
+  t.setUTCDate(t.getUTCDate() + 3 - (t.getUTCDay() + 6) % 7);
+  return 1 + Math.floor((t - date(t.getUTCFullYear(), 0, 1)) / 604800000);
+}
+const holCache = new Map();
+function holidays(y) {
+  if (holCache.has(y)) return holCache.get(y);
+  const h = {};
+  const add = (m, d, name) => { const k = m + '-' + d; (h[k] ||= []).push(name); };
+  [[0,1,'Capodanno'],[0,6,'Epifania'],[3,25,'Liberazione'],[4,1,'Festa del lavoro'],[5,2,'Festa della Repubblica'],[7,15,'Ferragosto'],[10,1,'Ognissanti'],[11,8,'Immacolata'],[11,25,'Natale'],[11,26,'Santo Stefano']].forEach(([m,d,n]) => add(m, d, n));
+  if (y >= 2026) add(9, 4, 'San Francesco');
+  const e = easter(y);
+  add(e.getUTCMonth(), e.getUTCDate(), 'Pasqua');
+  const angel = date(y, e.getUTCMonth(), e.getUTCDate() + 1);
+  add(angel.getUTCMonth(), angel.getUTCDate(), 'Lunedì dell’Angelo');
+  holCache.set(y, h);
   return h;
 }
-function week(d){
-  const t=new Date(d);t.setUTCDate(t.getUTCDate()+3-(t.getUTCDay()+6)%7);
-  return 1+Math.floor((t-date(t.getUTCFullYear(),0,1))/6048e5);
+const namesOn = (y, m, d) => (holidays(y)[m + '-' + d] || []).slice();
+
+const now = new Date();
+const ty = now.getFullYear(), tm = now.getMonth(), td = now.getDate();
+let y = ty, m = tm, d = td, yearly = false;
+try { yearly = JSON.parse(localStorage.getItem(KEY) || '{}').yearly === true; } catch {}
+
+function inRange(n) { return Number.isInteger(n) && n >= MIN_Y && n <= MAX_Y; }
+function readHash() {
+  const bits = decodeURIComponent(location.hash.replace(/^#/, '')).split('-').map(Number);
+  if (!bits.length || bits.some(n => !Number.isInteger(n)) || !inRange(bits[0])) return false;
+  if (bits.length === 1) { y = bits[0]; yearly = true; return true; }
+  if (bits[1] < 1 || bits[1] > 12) return false;
+  y = bits[0]; m = bits[1] - 1; yearly = false;
+  d = bits[2] >= 1 && bits[2] <= dim(y, m) ? bits[2] : Math.min(d, dim(y, m));
+  return true;
 }
-const today=new Date();
-let y=today.getFullYear(),m=today.getMonth(),yearly=false;
-function table(mo,big){
-  const h=holidays(y),off=(date(y,mo,1).getUTCDay()+6)%7,len=date(y,mo+1,0).getUTCDate();
-  let s=`<table class="${big?'big':''}">${big?'':`<caption data-m="${mo}" tabindex="0">${M[mo]}</caption>`}<tr><th>Sett.</th>`+['Lun','Mar','Mer','Gio','Ven','Sab','Dom'].map((d,i)=>`<th class="${i>5?'r':''}">${d}</th>`).join('')+'</tr>';
-  for(let r=1-off;r<=len;r+=7){
-    s+=`<tr><td class="w">${week(date(y,mo,r))}</td>`;
-    for(let i=0;i<7;i++){
-      const d=r+i;
-      if(d<1||d>len){s+='<td></td>';continue}
-      const f=h[mo+'-'+d],t=y==today.getFullYear()&&mo==today.getMonth()&&d==today.getDate();
-      s+=`<td class="${t?'t':f||i==6?'r':''}" title="${f||''}">${d}${f?'<br><small>•</small>':''}</td>`;
-    }
-    s+='</tr>';
+let pushHash = false;
+function writeHash() {
+  const next = yearly ? `#${y}` : `#${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  if (location.hash === next) { pushHash = true; return; }
+  history[pushHash ? 'pushState' : 'replaceState'](null, '', next);
+  pushHash = true;
+}
+function clampDay() { d = Math.min(Math.max(1, d), dim(y, m)); }
+
+function weeksOf(yy, mo) {
+  const start = date(yy, mo, 1 - (date(yy, mo, 1).getUTCDay() + 6) % 7);
+  const rows = Array.from({length: 6}, (_, r) => Array.from({length: 7}, (_, i) => {
+    const cur = date(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + r * 7 + i);
+    return [cur.getUTCFullYear(), cur.getUTCMonth(), cur.getUTCDate()];
+  }));
+  while (rows.length > 4 && rows[rows.length - 1].every(([cy, cm]) => cm !== mo || cy !== yy)) rows.pop();
+  return rows;
+}
+function cell(cy, cm, cd, inMonth, big) {
+  if (!inRange(cy) || (!inMonth && !big)) return '<td class="day empty"></td>';
+  const names = namesOn(cy, cm, cd);
+  const sun = date(cy, cm, cd).getUTCDay() === 0;
+  const isToday = cy === ty && cm === tm && cd === td;
+  const isSel = cy === y && cm === m && cd === d;
+  const cls = ['day', inMonth ? '' : 'out', sun ? 'sun' : '', names.length ? 'festa' : '', isToday ? 'today' : '', isSel ? 'sel' : ''].filter(Boolean).join(' ');
+  const label = names.join(' · ');
+  const aria = `${longDate(cy, cm, cd)}${label ? ', ' + label : ''}${inMonth ? '' : ', altro mese'}`;
+  return `<td class="${cls}" data-y="${cy}" data-m="${cm}" data-d="${cd}"${inMonth ? '' : ' data-out="1"'}${isSel ? ' tabindex="0"' : ''}${isToday ? ' aria-current="date"' : ''}${label ? ` title="${esc(label)}"` : ''} aria-label="${esc(aria)}"><span class="n">${cd}</span>${big && inMonth && label ? `<span class="lab">${esc(label)}</span>` : ''}</td>`;
+}
+function table(mo, big) {
+  const body = weeksOf(y, mo).map(days => `<tr><td class="w">${week(date(...days[0]))}</td>${days.map(([cy, cm, cd]) => cell(cy, cm, cd, cm === mo && cy === y, big)).join('')}</tr>`).join('');
+  const head = DOW.map((n, i) => `<th scope="col" class="${i === 6 ? 'sun' : ''}">${n}</th>`).join('');
+  const wk = big ? 'Sett.' : '<span class="sr">Settimana</span><span aria-hidden="true">S</span>';
+  const cap = big ? '' : `<caption data-m="${mo}" tabindex="0">${MONTHS[mo]}</caption>`;
+  return `<table class="${big ? 'big' : 'mini'}">${cap}<thead><tr><th scope="col" class="w">${wk}</th>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+function upcoming() {
+  const start = date(ty, tm, td);
+  for (let yy = ty; yy <= Math.min(MAX_Y, ty + 1); yy++) {
+    const list = Object.entries(holidays(yy)).map(([k, names]) => {
+      const [mm, dd] = k.split('-').map(Number);
+      return {yy, mm, dd, names, dt: date(yy, mm, dd)};
+    }).filter(it => it.dt >= start).sort((a, b) => a.dt - b.dt);
+    if (list.length) return list[0];
   }
-  return s+'</table>';
+  return null;
 }
-function draw(){
-  $('title').textContent=yearly?y:M[m]+' '+y;
-  $('month').value=m;$('month').hidden=yearly;$('year').value=y;
-  $('mode').textContent=yearly?'Vista mese':'Vista anno';
-  if(yearly)$('view').innerHTML='<div class="year">'+M.map((_,i)=>table(i)).join('')+'</div>';
-  else $('view').innerHTML=table(m,true)+'<ul>'+Object.entries(holidays(y)).map(([k,n])=>[...k.split('-').map(Number),n]).filter(a=>a[0]==m).sort((a,b)=>a[1]-b[1]).map(a=>`<li><b class="r">${a[1]}</b> ${a[2]}</li>`).join('')+'</ul>';
+function nextButton() {
+  const u = upcoming();
+  if (!u) return '';
+  if (!yearly && u.yy === y && u.mm === m && u.dd === d) return '';
+  const todayHit = u.yy === ty && u.mm === tm && u.dd === td;
+  return `<button type="button" class="next" data-y="${u.yy}" data-m="${u.mm}" data-d="${u.dd}"><span>${todayHit ? 'Festività di oggi' : 'Prossima festività'}</span><strong>${esc(u.names.join(' · '))}</strong><em>${esc(todayHit ? 'Oggi' : dayMonth(u.yy, u.mm, u.dd))}</em></button>`;
 }
-function step(n){
-  let ny=y,nm=m;
-  if(yearly)ny+=n;else{nm+=n;ny+=Math.floor(nm/12);nm=(nm+12)%12}
-  if(ny>=1583&&ny<=9999){y=ny;m=nm;draw()}
+function monthList() {
+  const items = Object.entries(holidays(y)).map(([k, names]) => {
+    const [mm, dd] = k.split('-').map(Number);
+    return {mm, dd, names};
+  }).filter(it => it.mm === m).sort((a, b) => a.dd - b.dd);
+  if (!items.length) return '<p class="quiet">Nessuna festività nazionale in questo mese.</p>';
+  return `<ul class="hols">${items.map(it => `<li><button type="button" class="jump${it.dd === d ? ' on' : ''}" data-y="${y}" data-m="${m}" data-d="${it.dd}"><span class="dn">${it.dd}</span><span>${esc(it.names.join(' · '))}</span></button></li>`).join('')}</ul>`;
 }
-M.forEach((n,i)=>$('month').add(new Option(n,i)));
-$('prev').onclick=()=>step(-1);
-$('next').onclick=()=>step(1);
-$('now').onclick=()=>{y=today.getFullYear();m=today.getMonth();draw()};
-$('month').onchange=e=>{m=+e.target.value;draw()};
-$('year').onchange=e=>{const v=Math.trunc(+e.target.value);if(v>=1583&&v<=9999)y=v;draw()};
-$('mode').onclick=()=>{yearly=!yearly;draw()};
-$('view').onclick=e=>{if(e.target.dataset.m){m=+e.target.dataset.m;yearly=false;draw()}};
-$('view').onkeydown=e=>{if(e.key=='Enter')e.target.click()};
-onkeydown=e=>{if(!e.target.matches('input,select')){if(e.key=='ArrowLeft')step(-1);if(e.key=='ArrowRight')step(1)}};
+function monthView() {
+  const names = namesOn(y, m, d);
+  const nice = weekday(y, m, d);
+  return `<div class="layout"><div class="card">${table(m, true)}</div><aside class="side"><p class="kicker">${esc(nice)}</p><p class="bigdate">${d}</p><p class="yearline">${esc(MONTHS[m])} ${y}</p>${names.length ? `<p class="festa-name">${esc(names.join(' · '))}</p>` : ''}<h2>In ${esc(MONTHS[m].toLowerCase())}</h2>${monthList()}${nextButton()}</aside></div>`;
+}
+function yearView() {
+  return `${nextButton()}<div class="year">${MONTHS.map((_, i) => `<div class="card${i === m ? ' on' : ''}">${table(i, false)}</div>`).join('')}</div>`;
+}
+function draw() {
+  clampDay();
+  $('title').textContent = yearly ? String(y) : `${MONTHS[m]} ${y}`;
+  document.title = `${$('title').textContent} · Calendario Perpetuo`;
+  $('month').value = String(m);
+  $('month').hidden = yearly;
+  $('year').value = String(y);
+  $('mode').textContent = yearly ? 'Vista mese' : 'Vista anno';
+  $('mode').setAttribute('aria-pressed', String(yearly));
+  $('prev').setAttribute('aria-label', yearly ? 'Anno precedente' : 'Mese precedente');
+  $('next').setAttribute('aria-label', yearly ? 'Anno successivo' : 'Mese successivo');
+  const pasqua = easter(y);
+  const bits = [`Pasqua ${dayMonth(y, pasqua.getUTCMonth(), pasqua.getUTCDate())}`];
+  if (leap(y)) bits.push('Anno bisestile');
+  if (!yearly) bits.unshift(`Settimana ${week(date(y, m, d))}`);
+  $('sub').textContent = bits.join(' · ');
+  $('view').innerHTML = yearly ? yearView() : monthView();
+  writeHash();
+  const names = namesOn(y, m, d);
+  $('live').textContent = yearly ? `Anno ${y}, Pasqua ${dayMonth(y, pasqua.getUTCMonth(), pasqua.getUTCDate())}` : `${longDate(y, m, d)}${names.length ? ', ' + names.join(', ') : ''}`;
+}
+function step(n) {
+  if (yearly) {
+    if (!inRange(y + n)) return;
+    y += n;
+  } else {
+    const cursor = date(y, m + n, 1);
+    if (!inRange(cursor.getUTCFullYear())) return;
+    y = cursor.getUTCFullYear();
+    m = cursor.getUTCMonth();
+    clampDay();
+  }
+  draw();
+}
+function moveDay(delta) {
+  const cursor = date(y, m, d + delta);
+  if (!inRange(cursor.getUTCFullYear())) return;
+  y = cursor.getUTCFullYear();
+  m = cursor.getUTCMonth();
+  d = cursor.getUTCDate();
+  yearly = false;
+  draw();
+}
+function goToday() { y = ty; m = tm; d = td; draw(); }
+function pick(el) {
+  const ny = +el.dataset.y, nm = +el.dataset.m, nd = +el.dataset.d;
+  if (!inRange(ny)) return;
+  y = ny; m = nm; d = nd;
+  if (el.dataset.out || el.closest('.mini') || el.classList.contains('jump') || el.classList.contains('next')) yearly = false;
+  draw();
+}
+
+if (location.hash.length > 1) readHash();
+MONTHS.forEach((n, i) => $('month').add(new Option(n, i)));
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('now').onclick = goToday;
+$('month').onchange = e => { m = +e.target.value; clampDay(); draw(); };
+$('year').onchange = e => { const v = Math.trunc(+e.target.value); if (inRange(v)) { y = v; clampDay(); } draw(); };
+$('year').addEventListener('wheel', e => e.preventDefault(), {passive: false});
+$('mode').onclick = () => { yearly = !yearly; try { localStorage.setItem(KEY, JSON.stringify({yearly})); } catch {} draw(); };
+$('view').onclick = e => {
+  const cap = e.target.closest('caption');
+  if (cap && cap.dataset.m != null) { m = +cap.dataset.m; clampDay(); yearly = false; draw(); return; }
+  const el = e.target.closest('[data-d]');
+  if (el) pick(el);
+};
+$('view').onkeydown = e => { if (e.key === 'Enter' && e.target.closest('caption')) e.target.click(); };
+addEventListener('keydown', e => {
+  if (e.altKey || e.metaKey || e.ctrlKey || e.target.matches('input,select,button')) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') { yearly ? step(-1) : moveDay(-1); e.preventDefault(); }
+  else if (k === 'ArrowRight') { yearly ? step(1) : moveDay(1); e.preventDefault(); }
+  else if (k === 'ArrowUp') { yearly ? step(-1) : moveDay(-7); e.preventDefault(); }
+  else if (k === 'ArrowDown') { yearly ? step(1) : moveDay(7); e.preventDefault(); }
+  else if (k === 'PageUp') { step(-1); e.preventDefault(); }
+  else if (k === 'PageDown') { step(1); e.preventDefault(); }
+  else if (k === 'Home' || k.toLowerCase() === 't') { goToday(); e.preventDefault(); }
+  else if (k.toLowerCase() === 'v') { $('mode').click(); }
+});
+addEventListener('hashchange', () => { if (!readHash()) return; pushHash = false; draw(); });
 draw();
 </script>
 </body>

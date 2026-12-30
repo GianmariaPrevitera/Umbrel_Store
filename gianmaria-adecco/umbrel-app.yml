@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-adecco
 category: automation
 name: Adecco
-version: "1.4.1"
+version: "1.7.0"
 tagline: Registro presenze e timbrature su Adecco BadgeBox
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-adecco/icon.svg
 description: >-
@@ -10,6 +10,9 @@ description: >-
 
 
   Dalla pagina puoi timbrare o eliminare i turni della settimana corrente e inviare il timesheet (da lunedì a domenica, tagliato a fine mese).
+
+
+  Ogni giorno lavorativo (lunedì-venerdì), alle 06:00, l'app timbra in automatico il turno 09-13 / 14-18 in background (salta festivi nazionali, assenze e giorni già timbrati). Il venerdì invia anche il timesheet della settimana. Se BadgeBox non risponde non riprova e manda un avviso al webhook.
 
 
   Al primo avvio compare un modulo: inserisci username e password di BadgeBox. Puoi cambiarle in qualsiasi momento con l'icona a forma di ingranaggio in alto.
@@ -24,6 +27,6 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Notifiche, conferme e form di timbratura/credenziali con SweetAlert2; pulsanti azione più coerenti con Tabler. Rimossi la modalità demo e i tasti per cambiare anno.
+  Se la timbratura o il timesheet automatici falliscono (BadgeBox non risponde) non si riprova e parte un avviso al webhook.
 submitter: Gianmaria
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store

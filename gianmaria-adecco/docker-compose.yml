@@ -22,3 +22,26 @@ services:
       # Dati persistenti: le credenziali sopravvivono ad aggiornamenti e riavvii.
       - ${APP_DATA_DIR}/data:/data
     command: php -S 0.0.0.0:80 -t /var/www/html
+
+  # Timbratura automatica in background: usa lo stesso presenze.php e le credenziali salvate dalla pagina.
+  scheduler:
+    image: php:8.3-cli-alpine
+    restart: on-failure
+    working_dir: /var/www/html
+    environment:
+      TZ: Europe/Rome
+      DATA_DIR: /data
+      # 1 = attiva, 0 = disattivata.
+      AUTO_ATTIVA: "1"
+      # Dall'ora indicata, dal lunedì al venerdì, timbra il turno (salta festivi, assenze e giorni già timbrati).
+      # Il venerdì, dopo la timbratura, invia anche il timesheet della settimana.
+      # Fasce che si toccano ("09-13 13-18") = turno unico senza pausa; per la pausa: "09-13 14-18".
+      AUTO_ORA: "06:00"
+      AUTO_FASCE: "09-13 14-18"
+      # Avviso se la timbratura o il timesheet automatici falliscono (BadgeBox non risponde...).
+      AVVISO_URL: "https://yana.iliadboxos.it/webhook/send"
+      AVVISO_TOKEN: "A85UtltHX_70VjzE9R0OtUs2oXBKJ3RGx8avCcOjnFw"
+    volumes:
+      - ${APP_DATA_DIR}/www:/var/www/html:ro
+      - ${APP_DATA_DIR}/data:/data
+    command: php presenze.php auto

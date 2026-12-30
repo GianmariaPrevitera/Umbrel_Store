@@ -19,6 +19,9 @@
  * Requisiti: PHP 7.4+ (mod_php, php-fpm o server integrato) con l'estensione cURL (pacchetto php-curl) oppure, in
  * mancanza, allow_url_fopen attivo. Variabile d'ambiente opzionale: BADGEBOX_URL.
  *
+ * Timbratura automatica in background: servizio "scheduler" di docker-compose (php presenze.php auto),
+ * variabili AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE. Vedi la sezione "Timbratura automatica" più sotto.
+ *
  * Prova senza web server:  php -S 127.0.0.1:8080 presenze.php   e apri http://127.0.0.1:8080
  */
 
@@ -305,7 +308,7 @@ class BadgeBox
     }
 
     // -- trasporto --
-    private static function http($url, $campi = null, array $intestazioni = [])
+    public static function http($url, $campi = null, array $intestazioni = [])
     {
         $intestazioni[] = 'User-Agent: Mozilla/5.0';
         $intestazioni[] = 'Expect:';
@@ -941,6 +944,329 @@ function inviaTimesheet(array $cred)
         'messaggio' => 'Timesheet inviato (' . $da->format('d/m') . ' - ' . $a->format('d/m') . ').'];
 }
 
+// --- Timbratura automatica in background -------------------------------------------
+// Avviata dal servizio "scheduler" di docker-compose:  php presenze.php auto
+// Dal lunedì al venerdì, dall'ora AUTO_ORA in poi, timbra il turno AUTO_FASCE. Non timbra nei festivi
+// nazionali, se il giorno ha già un turno o se c'è un'assenza (ferie, ROL...). Se BadgeBox non risponde non
+// si riprova: l'errore va nei log e parte un avviso (AVVISO_URL / AVVISO_TOKEN). Il venerdì, dopo la timbratura, invia anche il
+// timesheet della settimana (lunedì-domenica, diviso a fine mese). Esiti dell'ultimo giorno in auto-stato.json.
+// Prova a mano (timbra e, di venerdì, invia il timesheet, davvero):  php presenze.php auto-adesso
+
+function logAuto($messaggio)
+{
+    if (defined('STDOUT')) {
+        fwrite(STDOUT, '[' . date('Y-m-d H:i:s') . '] ' . $messaggio . "\n");
+    }
+}
+
+/** Manda un avviso al webhook (AVVISO_URL, con AVVISO_TOKEN come Bearer). Non solleva errori: se fallisce lo scrive nei log. */
+function inviaAvviso($testo)
+{
+    $url = (string)getenv('AVVISO_URL');
+    if ($url === '') {
+        return;
+    }
+    $intestazioni = ['Content-Type: application/json'];
+    $token = (string)getenv('AVVISO_TOKEN');
+    if ($token !== '') {
+        $intestazioni[] = 'Authorization: Bearer ' . $token;
+    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => json_encode(['text' => $testo], JSON_UNESCAPED_UNICODE),
+        CURLOPT_HTTPHEADER => $intestazioni,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 15,
+    ]);
+    $risposta = curl_exec($ch);
+    $codice = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $errore = curl_error($ch);
+    curl_close($ch);
+    if ($risposta === false || $codice < 200 || $codice >= 300) {
+        logAuto("avviso non inviato (HTTP $codice $errore)");
+    } else {
+        logAuto("avviso inviato: $testo");
+    }
+}
+
+/**
+ * Impostazioni da variabili d'ambiente: AUTO_ATTIVA (1/0), AUTO_ORA (HH:MM), AUTO_FASCE ("09-13 14-18").
+ * Due fasce che si toccano ("09-13 13-18") diventano un turno unico senza pausa (09:00-18:00).
+ */
+function configAutomazione()
+{
+    $attiva = getenv('AUTO_ATTIVA');
+    $attiva = $attiva === false || !in_array(strtolower(trim($attiva)), ['0', 'no', 'false', 'off'], true);
+    $ora = normalizzaOra(trim((string)(getenv('AUTO_ORA') ?: '06:00')));
+    if ($ora === null) {
+        throw new Errore('AUTO_ORA non valida (formato HH:MM).');
+    }
+    $fasce = preg_split('/\s+/', trim((string)(getenv('AUTO_FASCE') ?: '09-13 14-18')));
+    if (count($fasce) > 2) {
+        throw new Errore('AUTO_FASCE non valida (al massimo due fasce, es. "09-13 14-18").');
+    }
+    foreach ($fasce as $f) {
+        if (!fasciaValida($f)) {
+            throw new Errore("AUTO_FASCE non valida: '$f'.");
+        }
+    }
+    if (count($fasce) === 2) {
+        list($inizio1, $fine1) = leggiFascia($fasce[0]);
+        list($inizio2, $fine2) = leggiFascia($fasce[1]);
+        if ($fine1 === $inizio2) {
+            $fasce = [$inizio1 . '-' . $fine2];
+        }
+    }
+    return ['attiva' => $attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'turno' => turnoDaFasce($fasce)];
+}
+
+// -- festivi nazionali: API Nager.Date (con cache nella cartella dati), calendario interno se non risponde --
+
+/** Lunedì dell'Angelo (giorno dopo la Pasqua gregoriana), YYYY-MM-DD. */
+function pasquetta($anno)
+{
+    $a = $anno % 19;
+    $b = intdiv($anno, 100);
+    $c = $anno % 100;
+    $d = intdiv($b, 4);
+    $e = $b % 4;
+    $f = intdiv($b + 8, 25);
+    $g = intdiv($b - $f + 1, 3);
+    $h = (19 * $a + $b - $d - $g + 15) % 30;
+    $i = intdiv($c, 4);
+    $k = $c % 4;
+    $l = (32 + 2 * $e + 2 * $i - $h - $k) % 7;
+    $m = intdiv($a + 11 * $h + 22 * $l, 451);
+    $mese = intdiv($h + $l - 7 * $m + 114, 31);
+    $giorno = (($h + $l - 7 * $m + 114) % 31) + 1;
+    return (new DateTimeImmutable(sprintf('%04d-%02d-%02d', $anno, $mese, $giorno)))->modify('+1 day')->format('Y-m-d');
+}
+
+function festiviInterni($anno)
+{
+    $date = [];
+    foreach (['01-01', '01-06', '04-25', '05-01', '06-02', '08-15', '11-01', '12-08', '12-25', '12-26'] as $md) {
+        $date[] = "$anno-$md";
+    }
+    $date[] = pasquetta($anno);
+    return $date;
+}
+
+function festiviItalia($anno)
+{
+    $file = cartellaDati() . "/festivi-$anno.json";
+    if (is_file($file)) {
+        $cache = json_decode((string)@file_get_contents($file), true);
+        if (is_array($cache) && $cache) {
+            return $cache;
+        }
+    }
+    try {
+        $lista = json_decode(BadgeBox::http("https://date.nager.at/api/v3/PublicHolidays/$anno/IT"), true);
+        $date = [];
+        if (is_array($lista)) {
+            foreach ($lista as $x) {
+                if (is_array($x) && isset($x['date']) && is_string($x['date']) && dataValida($x['date'])
+                    && (!isset($x['global']) || $x['global'])) {
+                    $date[] = $x['date'];
+                }
+            }
+        }
+        if (count($date) >= 8) {   // risposta plausibile: l'Italia ha 11-12 festività nazionali
+            $cartella = cartellaDati();
+            if (is_dir($cartella) || @mkdir($cartella, 0700, true)) {
+                @file_put_contents($file, json_encode($date), LOCK_EX);
+            }
+            return $date;
+        }
+        logAuto('API festivi: risposta inattesa, uso il calendario interno.');
+    } catch (Errore $e) {
+        logAuto('API festivi non raggiungibile, uso il calendario interno. (' . $e->getMessage() . ')');
+    }
+    return festiviInterni($anno);
+}
+
+// -- stato dell'ultima esecuzione --
+
+function fileStatoAuto()
+{
+    return cartellaDati() . '/auto-stato.json';
+}
+
+function leggiStatoAuto()
+{
+    $d = is_file(fileStatoAuto()) ? json_decode((string)@file_get_contents(fileStatoAuto()), true) : null;
+    return is_array($d) ? $d : [];
+}
+
+function scriviStatoAuto(array $stato)
+{
+    $cartella = cartellaDati();
+    if (!is_dir($cartella) && !@mkdir($cartella, 0700, true)) {
+        throw new Errore('impossibile creare la cartella dati.');
+    }
+    $tmp = fileStatoAuto() . '.tmp';
+    if (@file_put_contents($tmp, json_encode($stato, JSON_UNESCAPED_UNICODE), LOCK_EX) === false || !@rename($tmp, fileStatoAuto())) {
+        @unlink($tmp);
+        throw new Errore('impossibile salvare lo stato della timbratura automatica.');
+    }
+}
+
+/**
+ * Timbra il giorno se serve. Ritorna ['esito' => 'timbrato'|'saltato', 'messaggio' => ...];
+ * Errore se qualcosa non va (non si riprova: parte un avviso). Sicura da ripetere: se il turno esiste già non ne crea un altro.
+ */
+function eseguiAutomazione($giorno, array $conf)
+{
+    $data = new DateTimeImmutable($giorno);
+    if ((int)$data->format('N') >= 6) {
+        return ['esito' => 'saltato', 'messaggio' => 'weekend'];
+    }
+    if (in_array($giorno, festiviItalia((int)$data->format('Y')), true)) {
+        return ['esito' => 'saltato', 'messaggio' => 'festivo nazionale'];
+    }
+    return conClient(leggiCredenziali(), function ($bb) use ($giorno, $conf) {
+        $risposta = $bb->leggiTurni($giorno, $giorno);
+        foreach ($risposta['records'] as $t) {
+            if (is_array($t) && isset($t['day']) && $t['day'] === $giorno) {
+                return ['esito' => 'saltato', 'messaggio' => 'turno già presente'];
+            }
+        }
+        $richieste = isset($risposta['requests']) && is_array($risposta['requests']) ? $risposta['requests'] : [];
+        foreach (assenzeDalMese($richieste, substr($giorno, 0, 7)) as $a) {
+            if ($a['day'] === $giorno) {
+                return ['esito' => 'saltato', 'messaggio' => 'assenza' . ($a['label'] !== '' ? ' (' . $a['label'] . ')' : '')];
+            }
+        }
+        $bb->creaTurno($giorno, $conf['turno']);
+        return ['esito' => 'timbrato', 'messaggio' => descriviTimbratura($giorno, $conf['turno'])];
+    });
+}
+
+/**
+ * Periodi del timesheet del venerdì: la settimana lunedì-domenica, divisa a fine mese se lo attraversa.
+ * Un periodo che inizia dopo oggi (mese nuovo non ancora iniziato) resta fuori: lo si invia a mano.
+ */
+function periodiTimesheetVenerdi(DateTimeImmutable $oggi)
+{
+    list($lunedi, $domenica) = settimanaCorrente();
+    $fineMese = $lunedi->modify('last day of this month');
+    $periodi = [[$lunedi, $domenica < $fineMese ? $domenica : $fineMese]];
+    if ($domenica > $fineMese) {
+        $periodi[] = [$fineMese->modify('+1 day'), $domenica];
+    }
+    return array_values(array_filter($periodi, function ($p) use ($oggi) {
+        return $p[0] <= $oggi;
+    }));
+}
+
+/**
+ * Invia il timesheet della settimana (solo di venerdì, a prescindere da festivi e assenze).
+ * $fatti = periodi già inviati oggi: si aggiorna man mano, così un nuovo tentativo non li reinvia.
+ */
+function eseguiTimesheetAutomatico(array &$fatti)
+{
+    $oggi = new DateTimeImmutable('today');
+    if ((int)$oggi->format('N') !== 5) {
+        return ['esito' => 'saltato', 'messaggio' => 'oggi non è venerdì'];
+    }
+    $cred = leggiCredenziali();
+    $inviati = [];
+    foreach (periodiTimesheetVenerdi($oggi) as $periodo) {
+        $dal = $periodo[0]->format('Y-m-d');
+        $al = $periodo[1]->format('Y-m-d');
+        if (in_array("$dal|$al", $fatti, true)) {
+            continue;
+        }
+        conClient($cred, function ($bb) use ($dal, $al) {
+            return $bb->creaTimesheet($dal, $al);
+        });
+        $fatti[] = "$dal|$al";
+        $inviati[] = $periodo[0]->format('d/m') . ' - ' . $periodo[1]->format('d/m');
+    }
+    return $inviati
+        ? ['esito' => 'inviato', 'messaggio' => 'timesheet inviato (' . implode(', ', $inviati) . ')']
+        : ['esito' => 'saltato', 'messaggio' => 'timesheet già inviato'];
+}
+
+/** Il compito va eseguito una sola volta al giorno, dall'ora indicata: riuscito, saltato o fallito, non si riprova. */
+function compitoDaEseguire(array $prec, $oggi, DateTimeImmutable $adesso, array $conf)
+{
+    if (isset($prec['giorno']) && $prec['giorno'] === $oggi) {
+        return false;
+    }
+    return $adesso->format('H:i') >= $conf['ora'];
+}
+
+/**
+ * Un giro di controllo: timbratura del giorno e, di venerdì, timesheet. Ogni compito ha il suo stato
+ * (auto-stato.json); un errore non si ritenta, manda un avviso. Ritorna gli esiti dei compiti eseguiti in questo giro.
+ */
+function passoAutomazione(array $conf, $forza = false)
+{
+    $adesso = new DateTimeImmutable('now');
+    $oggi = $adesso->format('Y-m-d');
+    $stato = leggiStatoAuto();
+    if (isset($stato['giorno'])) {
+        $stato = ['timbratura' => $stato];   // formato delle versioni 1.5.x
+    }
+    $eseguiti = [];
+    foreach (['timbratura', 'timesheet'] as $nome) {
+        $prec = isset($stato[$nome]) && is_array($stato[$nome]) ? $stato[$nome] : [];
+        if ($nome === 'timesheet' && !$forza && (int)$adesso->format('N') !== 5) {
+            continue;
+        }
+        if (!$forza && !compitoDaEseguire($prec, $oggi, $adesso, $conf)) {
+            continue;
+        }
+        $fatti = isset($prec['giorno'], $prec['fatti']) && $prec['giorno'] === $oggi && is_array($prec['fatti'])
+            ? $prec['fatti'] : [];
+        try {
+            $r = $nome === 'timbratura' ? eseguiAutomazione($oggi, $conf) : eseguiTimesheetAutomatico($fatti);
+        } catch (Errore $e) {
+            $r = ['esito' => 'errore', 'messaggio' => $e->getMessage()];
+        }
+        $nuovo = ['giorno' => $oggi, 'esito' => $r['esito'], 'messaggio' => $r['messaggio'], 'aggiornato' => $adesso->format('c')];
+        if ($nome === 'timesheet') {
+            $nuovo['fatti'] = $fatti;
+        }
+        $stato[$nome] = $nuovo;
+        scriviStatoAuto($stato);
+        logAuto("$nome - " . $r['esito'] . ': ' . $r['messaggio']);
+        if ($r['esito'] === 'errore') {
+            inviaAvviso($nome === 'timbratura' ? 'timbratura non effettuata in automatico' : 'timesheet non inviato in automatico');
+        }
+        $eseguiti[$nome] = $nuovo;
+    }
+    return $eseguiti;
+}
+
+/** Ciclo infinito del servizio scheduler. */
+function automazione()
+{
+    try {
+        $conf = configAutomazione();
+    } catch (Errore $e) {
+        logAuto('configurazione non valida: ' . $e->getMessage());
+        exit(1);
+    }
+    if (!$conf['attiva']) {
+        logAuto('timbratura automatica disattivata (AUTO_ATTIVA=0).');
+        exit(0);
+    }
+    logAuto("timbratura automatica attiva: lun-ven dalle {$conf['ora']}, turno {$conf['fasce']}.");
+    while (true) {
+        try {
+            passoAutomazione($conf);
+        } catch (Throwable $e) {
+            logAuto('errore: ' . $e->getMessage());
+        }
+        sleep(30);
+    }
+}
+
 // --- Richieste HTTP --------------------------------------------------------------
 
 function rispondiJson($codice, $dati)
@@ -1045,4 +1371,23 @@ function principale()
     }
 }
 
-principale();
+if (PHP_SAPI === 'cli') {
+    $comando = isset($argv[1]) ? $argv[1] : '';
+    if ($comando === 'auto') {
+        automazione();
+    } elseif ($comando === 'auto-adesso') {
+        try {
+            foreach (passoAutomazione(configAutomazione(), true) as $nome => $esito) {
+                echo $nome . ' - ' . $esito['esito'] . ': ' . $esito['messaggio'] . "\n";
+            }
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'errore: ' . $e->getMessage() . "\n");
+            exit(1);
+        }
+    } else {
+        fwrite(STDERR, "Uso: php presenze.php auto | auto-adesso\n");
+        exit(2);
+    }
+} else {
+    principale();
+}
