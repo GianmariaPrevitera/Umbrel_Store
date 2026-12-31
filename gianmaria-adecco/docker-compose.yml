@@ -16,14 +16,23 @@ services:
       PHP_CLI_SERVER_WORKERS: "4"
       # Cartella dove la pagina salva le credenziali BadgeBox (credentials.json).
       DATA_DIR: /data
+      # Base URL iniziale (es. /adecco), come in Jellyfin e Navidrome; si cambia anche dalle Impostazioni.
+      BASE_URL: ""
+      # Valori iniziali delle impostazioni (contano poi quelle salvate dalla pagina): gli stessi dello scheduler.
+      AUTO_ATTIVA: "1"
+      AUTO_ORA: "06:00"
+      AUTO_FASCE: "09-13 14-18"
+      AVVISO_URL: "https://yana.iliadboxos.it/webhook/send"
+      AVVISO_TOKEN: "A85UtltHX_70VjzE9R0OtUs2oXBKJ3RGx8avCcOjnFw"
     volumes:
       # Pagina e backend (index.html + presenze.php), in sola lettura.
       - ${APP_DATA_DIR}/www:/var/www/html:ro
       # Dati persistenti: le credenziali sopravvivono ad aggiornamenti e riavvii.
       - ${APP_DATA_DIR}/data:/data
-    command: php -S 0.0.0.0:80 -t /var/www/html
+    command: php -S 0.0.0.0:80 -t /var/www/html /var/www/html/router.php
 
   # Timbratura automatica in background: usa lo stesso presenze.php e le credenziali salvate dalla pagina.
+  # Le variabili AUTO_* e AVVISO_* sono solo i valori iniziali: contano le Impostazioni salvate dalla pagina.
   scheduler:
     image: php:8.3-cli-alpine
     restart: on-failure

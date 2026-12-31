@@ -1,28 +1,33 @@
 <?php
 /**
- * Backend della pagina presenze di Adecco BadgeBox (versione PHP di presenze.py).
+ * Backend della pagina presenze di Adecco BadgeBox.
  *
- * Sul server bastano due file nella stessa cartella: index.html (la pagina) e presenze.php (questo file).
- * La pagina chiama presenze.php?a=<azione>:
- *   GET  presenze.php?a=dati&mese=YYYY-MM    dati del mese letti da BadgeBox
- *   POST presenze.php?a=timbra               {"data","tipo","fasce","nota"}  crea il turno, sostituendo quelli del giorno
- *   POST presenze.php?a=elimina-giorno       {"data"}                        elimina tutti i turni del giorno
- *   POST presenze.php?a=timesheet            {}                              invia il timesheet della settimana corrente (lunedì-domenica, tagliata a fine mese)
- * Le modifiche sono ammesse solo per la settimana corrente (lunedì-domenica); non si può timbrare dopo oggi.
+ * Tutto il backend è esposto come API JSON sotto api/ (percorso relativo alla pagina, quindi valido anche
+ * sotto un Base URL); la vecchia forma presenze.php?a=<azione> funziona ancora.
+ *   GET  api/dati?mese=YYYY-MM[&ferie=1]   dati del mese letti da BadgeBox (con ferie=1 anche le ferie dell'anno)
+ *   POST api/timbra                        {"data","tipo","fasce","nota"}  crea il turno, sostituendo quelli del giorno
+ *   POST api/elimina-giorno                {"data"}                        elimina tutti i turni del giorno
+ *   POST api/timesheet                     {}                              invia il timesheet della settimana corrente
+ *   GET  api/config                        {"configurata","username"} (la password non esce mai dal server)
+ *   POST api/config-salva                  {"username","password"}         login di prova e salvataggio (password vuota = invariata)
+ *   GET  api/impostazioni                  impostazioni generali + credenziali + esito dell'ultima esecuzione automatica
+ *   POST api/impostazioni-salva            {"baseUrl","auto":{"attiva","ora","fasce"},"avviso":{"url","token"},"ferieOre"}
+ *   GET  api/auto-stato                    esiti dell'ultima timbratura / timesheet automatici
+ *   POST api/auto-esegui                   {}                              esegue subito timbratura (e, di venerdì, timesheet) come lo scheduler
+ * Le modifiche manuali sono ammesse solo per la settimana corrente (lunedì-domenica); non si può timbrare dopo oggi.
  *
- * Credenziali BadgeBox: si inseriscono dalla pagina (icona ingranaggio, o il form che compare al primo
- * avvio) e sono salvate in credentials.json nella cartella dati (variabile d'ambiente DATA_DIR, di
- * default ./data accanto a questo file). Prima di salvare si prova un login su BadgeBox.
- *   GET  presenze.php?a=config               stato: {"configurata", "username"} (la password non esce mai dal server)
- *   POST presenze.php?a=config-salva         {"username","password"}         salva le credenziali (password vuota = invariata)
+ * Impostazioni generali: settings.json nella cartella dati (DATA_DIR, di default ./data). Per ogni voce vale
+ * il valore salvato dalla pagina, altrimenti la variabile d'ambiente (BASE_URL, AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE,
+ * AVVISO_URL, AVVISO_TOKEN), altrimenti il predefinito. Le credenziali BadgeBox stanno in credentials.json.
  *
- * Requisiti: PHP 7.4+ (mod_php, php-fpm o server integrato) con l'estensione cURL (pacchetto php-curl) oppure, in
- * mancanza, allow_url_fopen attivo. Variabile d'ambiente opzionale: BADGEBOX_URL.
+ * Base URL (come Jellyfin e Navidrome): se impostato (es. /adecco) l'app risponde su /adecco/ oltre che sulla
+ * radice; /adecco viene reindirizzato a /adecco/. Serve il server con router.php: php -S 0.0.0.0:80 router.php
  *
- * Timbratura automatica in background: servizio "scheduler" di docker-compose (php presenze.php auto),
- * variabili AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE. Vedi la sezione "Timbratura automatica" più sotto.
+ * Requisiti: PHP 7.4+ con l'estensione cURL oppure, in mancanza, allow_url_fopen attivo.
+ * Variabile d'ambiente opzionale: BADGEBOX_URL.
  *
- * Prova senza web server:  php -S 127.0.0.1:8080 presenze.php   e apri http://127.0.0.1:8080
+ * Timbratura automatica in background: servizio "scheduler" di docker-compose (php presenze.php auto), che
+ * rilegge le impostazioni a ogni giro. Vedi la sezione "Timbratura automatica" più sotto.
  */
 
 const BASE_URL_PREDEFINITA = 'https://adecco.badgebox.com';
@@ -262,6 +267,153 @@ function salvaCredenziali(array $corpo)
     }
     $bb->salvaSessione(['USERNAME' => $username, 'PASSWORD' => $password]);
     return ['ok' => true, 'username' => $username];
+}
+
+// --- Impostazioni generali -------------------------------------------------------
+
+const FERIE_ORE_PREDEFINITE = 173;
+
+function fileImpostazioni()
+{
+    return cartellaDati() . '/settings.json';
+}
+
+function leggiImpostazioniSalvate()
+{
+    $file = fileImpostazioni();
+    $d = is_file($file) ? json_decode((string)@file_get_contents($file), true) : null;
+    return is_array($d) ? $d : [];
+}
+
+function ambiente($nome, $predefinito)
+{
+    $v = getenv($nome);
+    return $v === false || $v === '' ? $predefinito : $v;
+}
+
+/** '' (radice) oppure '/percorso' senza slash finale. Accetta anche un URL completo (ne usa il percorso). */
+function normalizzaBaseUrl($valore)
+{
+    $v = trim((string)$valore);
+    if ($v === '') {
+        return '';
+    }
+    if (strpos($v, '://') !== false) {
+        $v = (string)parse_url($v, PHP_URL_PATH);
+    }
+    $v = '/' . trim($v, '/');
+    if ($v === '/') {
+        return '';
+    }
+    if (strlen($v) > 100 || !preg_match('#^(/[A-Za-z0-9._~-]+)+$#', $v) || preg_match('#(^|/)\.+(/|$)#', $v)) {
+        throw new Errore('Base URL non valido (esempio: /adecco).');
+    }
+    return $v;
+}
+
+/** Impostazioni in vigore: valore salvato, altrimenti variabile d'ambiente, altrimenti predefinito. */
+function impostazioni()
+{
+    $s = leggiImpostazioniSalvate();
+    $salvato = function ($gruppo, $chiave, $predefinito) use ($s) {
+        $fonte = $gruppo === null ? $s : (isset($s[$gruppo]) && is_array($s[$gruppo]) ? $s[$gruppo] : []);
+        return array_key_exists($chiave, $fonte) ? $fonte[$chiave] : $predefinito;
+    };
+    try {
+        $base = normalizzaBaseUrl($salvato(null, 'baseUrl', ambiente('BASE_URL', '')));
+    } catch (Errore $e) {
+        $base = '';
+    }
+    $attivaEnv = !in_array(strtolower(trim((string)ambiente('AUTO_ATTIVA', '1'))), ['0', 'no', 'false', 'off'], true);
+    return [
+        'baseUrl' => $base,
+        'auto' => [
+            'attiva' => (bool)$salvato('auto', 'attiva', $attivaEnv),
+            'ora' => (string)$salvato('auto', 'ora', ambiente('AUTO_ORA', '06:00')),
+            'fasce' => (string)$salvato('auto', 'fasce', ambiente('AUTO_FASCE', '09-13 14-18')),
+        ],
+        'avviso' => [
+            'url' => (string)$salvato('avviso', 'url', ambiente('AVVISO_URL', '')),
+            'token' => (string)$salvato('avviso', 'token', ambiente('AVVISO_TOKEN', '')),
+        ],
+        'ferieOre' => (float)$salvato(null, 'ferieOre', FERIE_ORE_PREDEFINITE),
+    ];
+}
+
+/** Per la pagina: tutto tranne password e token, che non escono mai dal server. */
+function statoImpostazioni()
+{
+    $i = impostazioni();
+    $esiti = leggiStatoAuto();
+    if (isset($esiti['giorno'])) {
+        $esiti = ['timbratura' => $esiti];   // formato delle versioni 1.5.x
+    }
+    return [
+        'baseUrl' => $i['baseUrl'],
+        'auto' => $i['auto'],
+        'avviso' => ['url' => $i['avviso']['url'], 'tokenImpostato' => $i['avviso']['token'] !== ''],
+        'ferieOre' => $i['ferieOre'],
+        'credenziali' => statoConfigurazione(),
+        'autoStato' => $esiti ?: new stdClass(),
+    ];
+}
+
+/** Valida e salva le sole voci presenti nel corpo; le altre restano come sono. */
+function salvaImpostazioni(array $corpo)
+{
+    $s = leggiImpostazioniSalvate();
+
+    if (array_key_exists('baseUrl', $corpo)) {
+        $s['baseUrl'] = normalizzaBaseUrl(is_string($corpo['baseUrl']) ? $corpo['baseUrl'] : '');
+    }
+
+    if (isset($corpo['auto']) && is_array($corpo['auto'])) {
+        $a = $corpo['auto'];
+        $ora = impostazioni()['auto'];
+        $attiva = array_key_exists('attiva', $a) ? (bool)$a['attiva'] : $ora['attiva'];
+        $orario = isset($a['ora']) && is_string($a['ora']) ? trim($a['ora']) : $ora['ora'];
+        $fasce = isset($a['fasce']) && is_string($a['fasce']) ? preg_replace('/\s+/', ' ', trim($a['fasce'])) : $ora['fasce'];
+        $conf = costruisciConfigAuto($attiva, $orario, $fasce);   // solleva Errore se non valide
+        $s['auto'] = ['attiva' => $conf['attiva'], 'ora' => $conf['ora'], 'fasce' => $fasce];
+    }
+
+    if (isset($corpo['avviso']) && is_array($corpo['avviso'])) {
+        $a = $corpo['avviso'];
+        $s['avviso'] = isset($s['avviso']) && is_array($s['avviso']) ? $s['avviso'] : [];
+        if (array_key_exists('url', $a)) {
+            $url = trim(is_string($a['url']) ? $a['url'] : '');
+            if ($url !== '' && (strlen($url) > 300 || !preg_match('#^https?://#i', $url) || !filter_var($url, FILTER_VALIDATE_URL))) {
+                throw new Errore("URL dell'avviso non valido.");
+            }
+            $s['avviso']['url'] = $url;
+        }
+        if (isset($a['token']) && is_string($a['token']) && $a['token'] !== '') {
+            if (strlen($a['token']) > 500) {
+                throw new Errore("token dell'avviso troppo lungo.");
+            }
+            $s['avviso']['token'] = $a['token'];   // token vuoto = invariato
+        }
+    }
+
+    if (array_key_exists('ferieOre', $corpo)) {
+        if (!is_numeric($corpo['ferieOre']) || $corpo['ferieOre'] < 0 || $corpo['ferieOre'] > 1000) {
+            throw new Errore('monte ore ferie non valido (da 0 a 1000).');
+        }
+        $s['ferieOre'] = round((float)$corpo['ferieOre'], 2);
+    }
+
+    $cartella = cartellaDati();
+    if (!is_dir($cartella) && !@mkdir($cartella, 0700, true)) {
+        throw new Errore('impossibile creare la cartella dati.');
+    }
+    $file = fileImpostazioni();
+    $tmp = $file . '.tmp';
+    if (@file_put_contents($tmp, json_encode($s, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false
+        || !@chmod($tmp, 0600) || !@rename($tmp, $file)) {
+        @unlink($tmp);
+        throw new Errore('impossibile salvare le impostazioni (cartella dati non scrivibile).');
+    }
+    return statoImpostazioni();
 }
 
 // --- Client BadgeBox -----------------------------------------------------------
@@ -838,16 +990,50 @@ function costruisciAttendance(array $turni, array $assenze)
     return $risultato;
 }
 
-function datiDelMese($ym, array $cred)
+function datiDelMese($ym, array $cred, $conFerie = false)
 {
     list($turni, $assenze, $utente) = leggiMese($ym, $cred);
     $attendance = costruisciAttendance($turni, $assenze);
-    return [
+    $dati = [
         'month' => $ym,
         'generated' => date('d/m/Y H:i'),
         'user' => $utente,
         'attendance' => $attendance ?: new stdClass(),
+        'vacationBudgetMinutes' => (int)round(impostazioni()['ferieOre'] * 60),
     ];
+    if ($conFerie) {
+        $dati['vacationMinutes'] = minutiFerieAnno((int)substr($ym, 0, 4), $cred);
+    }
+    return $dati;
+}
+
+/**
+ * Minuti di ferie approvate in tutto l'anno (assenze con "ferie" nel nome), per il monte ore annuale.
+ * null se BadgeBox non risponde: la pagina mostra "—" e ci riprova al caricamento successivo.
+ */
+function minutiFerieAnno($anno, array $cred)
+{
+    try {
+        $risposta = conClient($cred, function ($bb) use ($anno) {
+            return $bb->leggiTurni("$anno-01-01", "$anno-12-31");
+        });
+    } catch (Errore $e) {
+        return null;
+    }
+    $richieste = isset($risposta['requests']) && is_array($risposta['requests']) ? $risposta['requests'] : [];
+    $minuti = function ($orario) {
+        list($h, $m) = array_map('intval', explode(':', $orario));
+        return $h * 60 + $m;
+    };
+    $totale = 0;
+    for ($mese = 1; $mese <= 12; $mese++) {
+        foreach (assenzeDalMese($richieste, sprintf('%04d-%02d', $anno, $mese)) as $a) {
+            if (stripos($a['label'], 'ferie') !== false) {
+                $totale += $minuti($a['end']) - $minuti($a['start']);
+            }
+        }
+    }
+    return $totale;
 }
 
 // --- Scritture (timbra / elimina) ----------------------------------------------
@@ -959,15 +1145,16 @@ function logAuto($messaggio)
     }
 }
 
-/** Manda un avviso al webhook (AVVISO_URL, con AVVISO_TOKEN come Bearer). Non solleva errori: se fallisce lo scrive nei log. */
+/** Manda un avviso al webhook delle impostazioni (url, con il token come Bearer). Non solleva errori: se fallisce lo scrive nei log. */
 function inviaAvviso($testo)
 {
-    $url = (string)getenv('AVVISO_URL');
+    $avviso = impostazioni()['avviso'];
+    $url = $avviso['url'];
     if ($url === '') {
         return;
     }
     $intestazioni = ['Content-Type: application/json'];
-    $token = (string)getenv('AVVISO_TOKEN');
+    $token = $avviso['token'];
     if ($token !== '') {
         $intestazioni[] = 'Authorization: Bearer ' . $token;
     }
@@ -992,24 +1179,22 @@ function inviaAvviso($testo)
 }
 
 /**
- * Impostazioni da variabili d'ambiente: AUTO_ATTIVA (1/0), AUTO_ORA (HH:MM), AUTO_FASCE ("09-13 14-18").
+ * Valida e prepara la configurazione della timbratura automatica (ora HH:MM, fasce "09-13 14-18").
  * Due fasce che si toccano ("09-13 13-18") diventano un turno unico senza pausa (09:00-18:00).
  */
-function configAutomazione()
+function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto)
 {
-    $attiva = getenv('AUTO_ATTIVA');
-    $attiva = $attiva === false || !in_array(strtolower(trim($attiva)), ['0', 'no', 'false', 'off'], true);
-    $ora = normalizzaOra(trim((string)(getenv('AUTO_ORA') ?: '06:00')));
+    $ora = normalizzaOra(trim((string)$oraTesto));
     if ($ora === null) {
-        throw new Errore('AUTO_ORA non valida (formato HH:MM).');
+        throw new Errore('ora della timbratura automatica non valida (formato HH:MM).');
     }
-    $fasce = preg_split('/\s+/', trim((string)(getenv('AUTO_FASCE') ?: '09-13 14-18')));
+    $fasce = preg_split('/\s+/', trim((string)$fasceTesto));
     if (count($fasce) > 2) {
-        throw new Errore('AUTO_FASCE non valida (al massimo due fasce, es. "09-13 14-18").');
+        throw new Errore('fasce non valide: al massimo due, per esempio "09-13 14-18".');
     }
     foreach ($fasce as $f) {
         if (!fasciaValida($f)) {
-            throw new Errore("AUTO_FASCE non valida: '$f'.");
+            throw new Errore("fascia non valida: '$f'.");
         }
     }
     if (count($fasce) === 2) {
@@ -1019,7 +1204,14 @@ function configAutomazione()
             $fasce = [$inizio1 . '-' . $fine2];
         }
     }
-    return ['attiva' => $attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'turno' => turnoDaFasce($fasce)];
+    return ['attiva' => (bool)$attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'turno' => turnoDaFasce($fasce)];
+}
+
+/** Configurazione automatica in vigore (dalle impostazioni, riletta a ogni giro dello scheduler). */
+function configAutomazione()
+{
+    $a = impostazioni()['auto'];
+    return costruisciConfigAuto($a['attiva'], $a['ora'], $a['fasce']);
 }
 
 // -- festivi nazionali: API Nager.Date (con cache nella cartella dati), calendario interno se non risponde --
@@ -1243,25 +1435,29 @@ function passoAutomazione(array $conf, $forza = false)
     return $eseguiti;
 }
 
-/** Ciclo infinito del servizio scheduler. */
+/** Ciclo infinito del servizio scheduler: a ogni giro rilegge le impostazioni, quindi non serve riavviarlo. */
 function automazione()
 {
-    try {
-        $conf = configAutomazione();
-    } catch (Errore $e) {
-        logAuto('configurazione non valida: ' . $e->getMessage());
-        exit(1);
-    }
-    if (!$conf['attiva']) {
-        logAuto('timbratura automatica disattivata (AUTO_ATTIVA=0).');
-        exit(0);
-    }
-    logAuto("timbratura automatica attiva: lun-ven dalle {$conf['ora']}, turno {$conf['fasce']}.");
+    logAuto('scheduler avviato: le impostazioni (settings.json) sono lette a ogni giro.');
+    $ultimoErrore = '';
+    $ultimoStato = '';
     while (true) {
         try {
-            passoAutomazione($conf);
+            $conf = configAutomazione();
+            $stato = $conf['attiva'] ? "attiva: lun-ven dalle {$conf['ora']}, turno {$conf['fasce']}." : 'disattivata.';
+            if ($stato !== $ultimoStato) {
+                logAuto("timbratura automatica $stato");
+                $ultimoStato = $stato;
+            }
+            $ultimoErrore = '';
+            if ($conf['attiva']) {
+                passoAutomazione($conf);
+            }
         } catch (Throwable $e) {
-            logAuto('errore: ' . $e->getMessage());
+            if ($e->getMessage() !== $ultimoErrore) {   // un errore uguale non si ripete nei log a ogni giro
+                logAuto('errore: ' . $e->getMessage());
+                $ultimoErrore = $e->getMessage();
+            }
         }
         sleep(30);
     }
@@ -1297,7 +1493,7 @@ function leggiCorpoJson()
     return $corpo;
 }
 
-/** Azione richiesta: ?a=dati|timbra|elimina-giorno|timesheet|config|config-salva oppure il percorso /dati, /timbra, ... */
+/** Azione richiesta: percorso api/<azione> (es. api/dati) oppure, in forma storica, ?a=<azione>. */
 function azioneRichiesta()
 {
     if (isset($_GET['a']) && is_string($_GET['a'])) {
@@ -1305,7 +1501,7 @@ function azioneRichiesta()
     }
     $percorso = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/', PHP_URL_PATH);
     $nome = basename(is_string($percorso) ? $percorso : '/');
-    return in_array($nome, ['dati', 'timbra', 'elimina-giorno', 'timesheet', 'config', 'config-salva'], true) ? $nome : '';
+    return in_array($nome, ['dati', 'timbra', 'elimina-giorno', 'timesheet', 'config', 'config-salva', 'impostazioni', 'impostazioni-salva', 'auto-stato', 'auto-esegui'], true) ? $nome : '';
 }
 
 /** Serve la pagina index.html (o presenze.html), riletta a ogni richiesta. */
@@ -1332,6 +1528,30 @@ function serviPagina()
     echo 'File index.html non trovato: mettilo accanto a presenze.php.';
 }
 
+/** Punto d'ingresso con router.php: toglie il Base URL dal percorso (se presente) e serve pagina o API. */
+function instradaRichiesta()
+{
+    $uri = isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/';
+    $percorso = parse_url($uri, PHP_URL_PATH);
+    $percorso = is_string($percorso) && $percorso !== '' ? $percorso : '/';
+    $query = parse_url($uri, PHP_URL_QUERY);
+    $coda = is_string($query) && $query !== '' ? '?' . $query : '';
+
+    $base = impostazioni()['baseUrl'];
+    if ($base !== '') {
+        if ($percorso === $base) {
+            header('Location: ' . $base . '/' . $coda, true, 302);
+            exit;
+        }
+        if (strpos($percorso, $base . '/') === 0) {
+            $percorso = substr($percorso, strlen($base));
+        }
+        // Senza prefisso (es. dall'app proxy di Umbrel) si serve comunque: l'app risponde su entrambi.
+    }
+    $_SERVER['REQUEST_URI'] = $percorso . $coda;
+    principale();
+}
+
 function principale()
 {
     $azione = azioneRichiesta();
@@ -1345,11 +1565,20 @@ function principale()
             if (!preg_match('/^[0-9]{4}-(0[1-9]|1[0-2])$/', $mese)) {
                 rispondiJson(400, ['error' => 'mese non valido']);
             }
-            rispondiJson(200, datiDelMese($mese, leggiCredenziali()));
+            rispondiJson(200, datiDelMese($mese, leggiCredenziali(), isset($_GET['ferie']) && $_GET['ferie'] === '1'));
         } elseif ($azione === 'config') {
             rispondiJson(200, statoConfigurazione());
         } elseif ($azione === 'config-salva') {
             rispondiJson(200, salvaCredenziali(leggiCorpoJson()));
+        } elseif ($azione === 'impostazioni') {
+            rispondiJson(200, statoImpostazioni());
+        } elseif ($azione === 'impostazioni-salva') {
+            rispondiJson(200, salvaImpostazioni(leggiCorpoJson()));
+        } elseif ($azione === 'auto-stato') {
+            rispondiJson(200, statoImpostazioni()['autoStato']);
+        } elseif ($azione === 'auto-esegui') {
+            leggiCorpoJson();
+            rispondiJson(200, ['eseguiti' => passoAutomazione(configAutomazione(), true) ?: new stdClass()]);
         } elseif ($azione === 'timbra' || $azione === 'elimina-giorno' || $azione === 'timesheet') {
             $corpo = leggiCorpoJson();
             $cred = leggiCredenziali();
@@ -1388,6 +1617,8 @@ if (PHP_SAPI === 'cli') {
         fwrite(STDERR, "Uso: php presenze.php auto | auto-adesso\n");
         exit(2);
     }
+} elseif (defined('PRESENZE_ROUTER')) {
+    instradaRichiesta();
 } else {
     principale();
 }

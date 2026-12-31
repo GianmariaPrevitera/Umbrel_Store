@@ -335,7 +335,7 @@
       <div class="navbar-nav flex-row ms-auto">
         <div class="nav-item me-2">
           <button type="button" class="btn btn-icon btn-ghost-secondary" id="configBtn"
-            title="Credenziali BadgeBox" aria-label="Credenziali BadgeBox">
+            title="Impostazioni" aria-label="Impostazioni">
             <i class="ti ti-settings"></i>
           </button>
         </div>
@@ -407,11 +407,12 @@
             <div class="card summary-card">
               <div class="card-body">
                 <div class="summary-header">
-                  <div class="summary-label">Ore assenza</div>
+                  <div class="summary-label" id="vacationLabel">Ferie</div>
                 </div>
                 <div class="summary-value text-danger" id="absenceHours">
                   0h 00m
                 </div>
+                <div class="text-secondary small mt-1" id="vacationInfo"></div>
               </div>
             </div>
           </div>
@@ -491,6 +492,10 @@
     "DOMENICA", "LUNEDÌ", "MARTEDÌ", "MERCOLEDÌ", "GIOVEDÌ", "VENERDÌ", "SABATO"
   ];
 
+  // Monte ore annuale di ferie (impostabile dalle Impostazioni).
+  // (il valore vero arriva dalle impostazioni, a ogni lettura dei dati)
+  let vacationBudgetMinutes = 173 * 60;
+
   // Soglia ordinaria: 8 ore al giorno.
   const ORDINARY_DAILY_MINUTES = 8 * 60;
 
@@ -504,6 +509,9 @@
   // Dati del mese visualizzato (in modalità normale arrivano dal server).
   let attendance = {};
 
+  // Ferie dell'anno intero (si leggono una volta per anno, non a ogni cambio di mese).
+  let vacation = { year: null, minutes: null };
+
   let currentYear = new Date().getFullYear();
   let currentMonth = new Date().getMonth();
 
@@ -512,8 +520,12 @@
 
   const pad2 = value => String(value).padStart(2, "0");
 
-  // Indirizzo di un'azione del server: presenze.php, nella stessa cartella della pagina.
-  const apiUrl = (action, params = {}) => `presenze.php?${new URLSearchParams({ a: action, ...params })}`;
+  // Indirizzo di un'azione dell'API, relativo alla pagina: funziona anche sotto un Base URL (es. /adecco/).
+  const apiUrl = (action, params = {}) => {
+    const query = new URLSearchParams(params).toString();
+
+    return `api/${action}${query ? `?${query}` : ""}`;
+  };
 
   /* ------------------------------------------------------------------------
    * SweetAlert2 con i pulsanti di Tabler
@@ -756,9 +768,11 @@
       ((totals.worked + totals.absence) / 60) * HOURLY_RATE +
       (totals.overtime / 60) * OVERTIME_RATE;
 
+    renderVacation();
+
     setSummary({
       workedHours: formatHours(totals.worked),
-      absenceHours: formatHours(totals.absence),
+      absenceHours: vacation.year === currentYear && vacation.minutes !== null ? formatHours(vacation.minutes) : "—",
       overtimeHours: formatHours(totals.overtime),
       travelDays: totals.travelDays,
       totalAmount: `${amount.toLocaleString("it-IT", {
@@ -766,6 +780,23 @@
         maximumFractionDigits: 2
       })} €`
     });
+  }
+
+  // Etichetta e residuo delle ferie rispetto al monte ore annuale.
+  function renderVacation() {
+    el("vacationLabel").textContent = `Ferie ${currentYear}`;
+
+    if (vacation.year !== currentYear || vacation.minutes === null) {
+      el("vacationInfo").textContent = "";
+      return;
+    }
+
+    const left = vacationBudgetMinutes - vacation.minutes;
+    const budget = formatHours(vacationBudgetMinutes);
+
+    el("vacationInfo").textContent = left >= 0
+      ? `su ${budget} · restano ${formatHours(left)}`
+      : `su ${budget} · superato di ${formatHours(-left)}`;
   }
 
   const SUMMARY_IDS = ["workedHours", "absenceHours", "overtimeHours", "travelDays", "totalAmount"];
@@ -835,13 +866,29 @@
     showMessageRow('<span class="spinner-border spinner-border-sm me-2"></span>Caricamento…');
 
     try {
-      const data = await fetchJson(
-        apiUrl("dati", { mese: `${currentYear}-${pad2(currentMonth + 1)}` }),
-        { cache: "no-store" }
-      );
+      // Le ferie dell'anno intero si chiedono solo quando l'anno cambia.
+      const year = currentYear;
+      const params = { mese: `${year}-${pad2(currentMonth + 1)}` };
+
+      if (vacation.year !== year) {
+        params.ferie = "1";
+      }
+
+      const data = await fetchJson(apiUrl("dati", params), { cache: "no-store" });
 
       if (token !== loadToken) {
         return;
+      }
+
+      if (typeof data.vacationBudgetMinutes === "number") {
+        vacationBudgetMinutes = data.vacationBudgetMinutes;
+      }
+
+      if ("vacationMinutes" in data) {
+        // Se BadgeBox non ha risposto (null) l'anno resta "non letto": si riprova al prossimo caricamento.
+        vacation = data.vacationMinutes === null
+          ? { year: null, minutes: null }
+          : { year, minutes: data.vacationMinutes };
       }
 
       attendance = data.attendance || {};
@@ -858,7 +905,7 @@
       // 409: credenziali BadgeBox non ancora salvate, si apre il form di configurazione.
       if (error.status === 409) {
         showMessageRow("Credenziali BadgeBox non configurate");
-        openConfigDialog();
+        openSettingsDialog();
         return;
       }
 
@@ -1134,38 +1181,108 @@
   });
 
   /* ------------------------------------------------------------------------
-   * Credenziali BadgeBox (salvate sul server, la password non torna mai al browser)
+   * Impostazioni: credenziali BadgeBox, timbratura automatica, avviso, ferie, Base URL
+   * (salvate sul server; password e token non tornano mai al browser)
    * ---------------------------------------------------------------------- */
 
-  const CONFIG_FORM_HTML = `
+  const SETTINGS_FORM_HTML = `
     <div class="text-start">
-      <div class="mb-3">
-        <label class="form-label" for="configUser">Username</label>
-        <input class="form-control" type="text" id="configUser" maxlength="200"
-          autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="fw-semibold mb-2">Credenziali BadgeBox</div>
+      <div class="row g-2 mb-1">
+        <div class="col-sm-6">
+          <label class="form-label" for="setUser">Username</label>
+          <input class="form-control" type="text" id="setUser" maxlength="200"
+            autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label" for="setPass">Password</label>
+          <input class="form-control" type="password" id="setPass" maxlength="200"
+            autocomplete="new-password">
+        </div>
       </div>
-
-      <div class="mb-3">
-        <label class="form-label" for="configPass">Password</label>
-        <input class="form-control" type="password" id="configPass" maxlength="200"
-          autocomplete="new-password">
-      </div>
-
-      <div class="text-secondary small">
+      <div class="text-secondary small mb-4">
         Prima di salvare si prova un accesso a BadgeBox. La password resta sul server e non viene mai mostrata.
+      </div>
+
+      <div class="fw-semibold mb-2">Timbratura automatica</div>
+      <label class="form-check form-switch mb-2">
+        <input class="form-check-input" type="checkbox" id="setAutoOn">
+        <span class="form-check-label">Attiva (lunedì-venerdì)</span>
+      </label>
+      <div class="row g-2 mb-1">
+        <div class="col-sm-4">
+          <label class="form-label" for="setAutoTime">Ora</label>
+          <input class="form-control" type="time" id="setAutoTime">
+        </div>
+        <div class="col-sm-8">
+          <label class="form-label" for="setAutoFasce">Fasce</label>
+          <input class="form-control" type="text" id="setAutoFasce" maxlength="40"
+            placeholder="09-13 14-18" autocomplete="off">
+        </div>
+      </div>
+      <div class="text-secondary small">
+        Ogni giorno lavorativo, all'ora indicata, timbra il turno; il venerdì invia anche il timesheet.
+        Fasce che si toccano (09-13 13-18) = turno senza pausa.
+      </div>
+      <div class="text-secondary small mb-4" id="setAutoState"></div>
+
+      <div class="fw-semibold mb-2">Avviso in caso di errore</div>
+      <div class="row g-2 mb-1">
+        <div class="col-sm-7">
+          <label class="form-label" for="setHookUrl">URL webhook</label>
+          <input class="form-control" type="url" id="setHookUrl" maxlength="300"
+            placeholder="https://…/webhook/send" autocomplete="off">
+        </div>
+        <div class="col-sm-5">
+          <label class="form-label" for="setHookToken">Token</label>
+          <input class="form-control" type="password" id="setHookToken" maxlength="500"
+            autocomplete="new-password">
+        </div>
+      </div>
+      <div class="text-secondary small mb-4">
+        Se la timbratura o il timesheet automatici falliscono arriva un avviso. URL vuoto = nessun avviso.
+      </div>
+
+      <div class="fw-semibold mb-2">Generali</div>
+      <div class="row g-2 mb-1">
+        <div class="col-sm-6">
+          <label class="form-label" for="setFerie">Monte ore ferie annuale</label>
+          <input class="form-control" type="number" id="setFerie" min="0" max="1000" step="0.5">
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label" for="setBaseUrl">Base URL</label>
+          <input class="form-control" type="text" id="setBaseUrl" maxlength="100"
+            placeholder="/adecco" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="text-secondary small">
+        Base URL: percorso con cui l'app risponde dietro un reverse proxy (come in Jellyfin o Navidrome).
+        Vuoto = radice; l'app risponde comunque anche senza prefisso.
       </div>
     </div>`;
 
-  async function openConfigDialog() {
+  // "2026-12-31 · timbrato: Timbratura del …" per l'ultimo esito automatico.
+  function describeAutoState(states) {
+    const labels = { timbratura: "Timbratura", timesheet: "Timesheet" };
+
+    return Object.keys(labels)
+      .filter(key => states && states[key] && states[key].giorno)
+      .map(key => `${labels[key]} automatico: ${toItalianDate(states[key].giorno)}, ${states[key].esito} (${states[key].messaggio})`)
+      .join(" · ");
+  }
+
+  async function openSettingsDialog() {
     if (Swal.isVisible()) {
       return;
     }
 
     let configured = false;
+    let savedUsername = "";
 
     const result = await Dialog.fire({
-      title: "Credenziali BadgeBox",
-      html: CONFIG_FORM_HTML,
+      title: "Impostazioni",
+      html: SETTINGS_FORM_HTML,
+      width: "42rem",
       showCancelButton: true,
       confirmButtonText: "Salva",
       focusConfirm: false,
@@ -1174,29 +1291,58 @@
 
       didOpen: async () => {
         try {
-          const status = await fetchJson(apiUrl("config"), { cache: "no-store" });
+          const settings = await fetchJson(apiUrl("impostazioni"), { cache: "no-store" });
+          const credentials = settings.credenziali || {};
 
-          el("configUser").value = status.username || "";
+          configured = Boolean(credentials.configurata);
+          savedUsername = credentials.username || "";
 
+          el("setUser").value = savedUsername;
           // Con credenziali già salvate la password si può lasciare vuota (resta quella attuale).
-          configured = Boolean(status.configurata);
-          el("configPass").placeholder = configured ? "Lascia vuota per non cambiarla" : "";
+          el("setPass").placeholder = configured ? "Lascia vuota per non cambiarla" : "";
+
+          el("setAutoOn").checked = Boolean(settings.auto.attiva);
+          el("setAutoTime").value = settings.auto.ora;
+          el("setAutoFasce").value = settings.auto.fasce;
+          el("setAutoState").textContent = describeAutoState(settings.autoStato);
+
+          el("setHookUrl").value = settings.avviso.url;
+          el("setHookToken").placeholder = settings.avviso.tokenImpostato ? "Lascia vuoto per non cambiarlo" : "";
+
+          el("setFerie").value = settings.ferieOre;
+          el("setBaseUrl").value = settings.baseUrl;
         } catch (error) {
           Swal.showValidationMessage(escapeHtml(errorText(error)));
         }
       },
 
       preConfirm: async () => {
-        const username = el("configUser").value.trim();
-        const password = el("configPass").value;
+        const username = el("setUser").value.trim();
+        const password = el("setPass").value;
 
         if (!username || (!configured && !password)) {
-          Swal.showValidationMessage("Inserisci username e password.");
+          Swal.showValidationMessage("Inserisci username e password di BadgeBox.");
           return;
         }
 
+        const ferie = el("setFerie").value;
+
         try {
-          return await postJson(apiUrl("config-salva"), { username, password });
+          // Il login di prova serve solo se le credenziali sono nuove o cambiate.
+          if (!configured || password !== "" || username !== savedUsername) {
+            await postJson(apiUrl("config-salva"), { username, password });
+          }
+
+          return await postJson(apiUrl("impostazioni-salva"), {
+            baseUrl: el("setBaseUrl").value.trim(),
+            auto: {
+              attiva: el("setAutoOn").checked,
+              ora: el("setAutoTime").value,
+              fasce: el("setAutoFasce").value.trim()
+            },
+            avviso: { url: el("setHookUrl").value.trim(), token: el("setHookToken").value },
+            ...(ferie === "" ? {} : { ferieOre: Number(ferie) })
+          });
         } catch (error) {
           Swal.showValidationMessage(escapeHtml(errorText(error)));
         }
@@ -1204,12 +1350,13 @@
     });
 
     if (result.isConfirmed) {
-      notify("Credenziali salvate.");
+      notify("Impostazioni salvate.");
+      vacation = { year: null, minutes: null };   // il monte ore può essere cambiato
       loadMonth();
     }
   }
 
-  el("configBtn").addEventListener("click", openConfigDialog);
+  el("configBtn").addEventListener("click", openSettingsDialog);
 
   // Primo caricamento.
   loadMonth();
