@@ -1132,7 +1132,7 @@ function aggiungiFestivita(array $attendance, $ym)
                 }
             }
             if ($lavorato) {
-                $attendance[$chiave]['tags'] = [['label' => 'Festività', 'color' => 'red'], ['label' => 'Lavorato', 'color' => 'green']];
+                $attendance[$chiave]['tags'] = [['label' => 'Festività', 'color' => 'red'], ];
                 $nota = isset($attendance[$chiave]['note']) ? trim((string)$attendance[$chiave]['note']) : '';
                 $attendance[$chiave]['note'] = $nota !== '' ? "$nome · $nota" : $nome;
             }
