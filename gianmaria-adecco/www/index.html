@@ -145,18 +145,25 @@
       border-radius: 50%;
     }
 
-    .dot-green { background: #2fb344; }
-    .dot-red { background: #d63939; }
-    .dot-yellow { background: #e6a700; }
-    .dot-blue   { background: #206bc4; }
-    .dot-purple { background: #ae3ec9; }
+    .dot-green  { background: #2fb344; --dot: #2fb344; }
+    .dot-red    { background: #d63939; --dot: #d63939; }
+    .dot-yellow { background: #e6a700; --dot: #e6a700; }
+    .dot-blue   { background: #206bc4; --dot: #206bc4; }
+    .dot-purple { background: #ae3ec9; --dot: #ae3ec9; }
 
-    /* Pallini successivi al primo, sovrapposti: festività lavorata (rosso + verde/giallo/viola) e straordinario (blu). */
+    /*
+     * Pallini successivi al primo (festività lavorata, straordinario): ognuno è un disco bianco con sopra,
+     * spostato a destra, il disco colorato, e si sovrappone al pallino precedente. Con tre pallini si vede:
+     * rosso, bianco, verde, bianco, blu, ciascuno spostato rispetto al precedente.
+     */
     .punch-dot.dot-over {
-      margin-left: -14px;
-      margin-right: 6px;
-      position: relative;
-      outline: 2px solid #fff;
+      width: 14px;
+      flex-basis: 14px;
+      margin-left: -15px;
+      border-radius: 0;
+      background:
+        radial-gradient(circle at 9px 5px, var(--dot) 5px, transparent 5.5px),
+        radial-gradient(circle at 5px 5px, #fff 5px, transparent 5.5px);
     }
 
     .day-notes {
