@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-adecco
 category: automation
 name: Adecco
-version: "2.4.4"
+version: "2.4.5"
 tagline: Registro presenze e timbrature su Adecco BadgeBox
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-adecco/icon.svg
 description: >-
@@ -33,6 +33,6 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Pallini sovrapposti con il disco bianco tra un colore e l'altro (rosso, bianco, verde, bianco, blu).
+  Nelle festività in smart working o trasferta non compare il tag Lavorato.
 submitter: Gianmaria
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store

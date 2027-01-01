@@ -1125,14 +1125,23 @@ function aggiungiFestivita(array $attendance, $ym)
         $chiave = $anno . '-' . $mese . '-' . (int)substr($data, 8, 2);
         if (isset($attendance[$chiave])) {
             // Festività lavorata: restano i turni reali, con il tag rosso "Festività" e quello verde "Lavorato".
+            // Smart working e trasferta implicano già il lavoro: in quel caso niente tag "Lavorato".
             $lavorato = false;
+            $implicito = false;
             foreach ($attendance[$chiave]['punches'] as $punto) {
                 if (!isset($punto['type']) || $punto['type'] !== 'absence') {
                     $lavorato = true;
+                    if (isset($punto['type']) && in_array((string)$punto['type'], ['251', '252'], true)) {
+                        $implicito = true;
+                    }
                 }
             }
             if ($lavorato) {
-                $attendance[$chiave]['tags'] = [['label' => 'Festività', 'color' => 'red'], ];
+                $tag = [['label' => 'Festività', 'color' => 'red']];
+                if (!$implicito) {
+                    $tag[] = ['label' => 'Lavorato', 'color' => 'green'];
+                }
+                $attendance[$chiave]['tags'] = $tag;
                 $nota = isset($attendance[$chiave]['note']) ? trim((string)$attendance[$chiave]['note']) : '';
                 $attendance[$chiave]['note'] = $nota !== '' ? "$nome · $nota" : $nome;
             }
