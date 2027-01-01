@@ -1100,8 +1100,9 @@ function costruisciAttendance(array $turni, array $assenze)
 }
 
 /**
- * Festività nazionali del mese come assenze "Festività" (orario del turno automatico, es. 09-13 e 14-18).
- * Si aggiungono solo nei giorni lavorativi e senza dati: se BadgeBox ha già turni o assenze, restano quelli.
+ * Festività nazionali del mese, con il nome nelle note. Nei giorni lavorativi sono assenze "Festività" (orario del
+ * turno automatico, es. 09-13 e 14-18); negli altri (domeniche, sabati...) solo il tag, senza ore.
+ * Se BadgeBox ha già turni o assenze in quel giorno, restano quelli.
  */
 function aggiungiFestivita(array $attendance, $ym)
 {
@@ -1109,25 +1110,31 @@ function aggiungiFestivita(array $attendance, $ym)
     $auto = impostazioni()['auto'];
     try {
         $turno = costruisciConfigAuto(true, '06:00', $auto['fasce'], $auto['giorni'])['turno'];
-        $festivi = festiviItalia($anno);
+        $festivita = festivitaItalia($anno);
     } catch (Errore $e) {
         return $attendance;
     }
     $tratti = $turno['pause_in'] !== ''
         ? [[$turno['time_in'], $turno['pause_in']], [$turno['pause_out'], $turno['time_out']]]
         : [[$turno['time_in'], $turno['time_out']]];
-    foreach ($festivi as $data) {
-        if (strpos($data, sprintf('%04d-%02d-', $anno, $mese)) !== 0
-            || !in_array((int)date('N', strtotime($data)), $auto['giorni'], true)) {
+    foreach ($festivita as $data => $nome) {
+        $data = (string)$data;
+        if (strpos($data, sprintf('%04d-%02d-', $anno, $mese)) !== 0) {
             continue;
         }
         $chiave = $anno . '-' . $mese . '-' . (int)substr($data, 8, 2);
         if (isset($attendance[$chiave])) {
             continue;
         }
-        $attendance[$chiave] = ['punches' => array_map(function ($t) {
-            return ['time' => $t[0] . ' - ' . $t[1], 'type' => 'absence', 'label' => 'Festività'];
-        }, $tratti)];
+        if (in_array((int)date('N', strtotime($data)), $auto['giorni'], true)) {
+            $voce = ['punches' => array_map(function ($t) {
+                return ['time' => $t[0] . ' - ' . $t[1], 'type' => 'absence', 'label' => 'Festività'];
+            }, $tratti)];
+        } else {
+            $voce = ['punches' => [], 'tags' => ['Festività']];
+        }
+        $voce['note'] = $nome;
+        $attendance[$chiave] = $voce;
     }
     return $attendance;
 }
@@ -1444,19 +1451,32 @@ function pasquetta($anno)
     return (new DateTimeImmutable(sprintf('%04d-%02d-%02d', $anno, $mese, $giorno)))->modify('+1 day')->format('Y-m-d');
 }
 
-function festiviInterni($anno)
+/** Calendario interno (data => nome), usato se l'API dei festivi non risponde. */
+function festivitaInterne($anno)
 {
-    $date = [];
-    foreach (['01-01', '01-06', '04-25', '05-01', '06-02', '08-15', '11-01', '12-08', '12-25', '12-26'] as $md) {
-        $date[] = "$anno-$md";
-    }
-    $date[] = pasquetta($anno);
-    return $date;
+    $festivita = [
+        "$anno-01-01" => 'Capodanno',
+        "$anno-01-06" => 'Epifania',
+        "$anno-04-25" => 'Festa della Liberazione',
+        "$anno-05-01" => 'Festa dei Lavoratori',
+        "$anno-06-02" => 'Festa della Repubblica',
+        "$anno-08-15" => 'Assunzione di Maria Vergine',
+        "$anno-11-01" => 'Ognissanti',
+        "$anno-12-08" => 'Immacolata Concezione',
+        "$anno-12-25" => 'Natale',
+        "$anno-12-26" => 'Santo Stefano',
+    ];
+    $lunedi = pasquetta($anno);
+    $festivita[(new DateTimeImmutable($lunedi))->modify('-1 day')->format('Y-m-d')] = 'Pasqua';
+    $festivita[$lunedi] = "Lunedì dell'Angelo";
+    ksort($festivita);
+    return $festivita;
 }
 
-function festiviItalia($anno)
+/** Festività nazionali dell'anno come data => nome: API Nager.Date (con cache nella cartella dati), calendario interno se non risponde. */
+function festivitaItalia($anno)
 {
-    $file = cartellaDati() . "/festivi-$anno.json";
+    $file = cartellaDati() . "/festivita-$anno.json";
     if (is_file($file)) {
         $cache = json_decode((string)@file_get_contents($file), true);
         if (is_array($cache) && $cache) {
@@ -1465,27 +1485,37 @@ function festiviItalia($anno)
     }
     try {
         $lista = json_decode(BadgeBox::http("https://date.nager.at/api/v3/PublicHolidays/$anno/IT"), true);
-        $date = [];
+        $festivita = [];
         if (is_array($lista)) {
             foreach ($lista as $x) {
                 if (is_array($x) && isset($x['date']) && is_string($x['date']) && dataValida($x['date'])
                     && (!isset($x['global']) || $x['global'])) {
-                    $date[] = $x['date'];
+                    $nome = isset($x['localName']) && is_string($x['localName']) && trim($x['localName']) !== ''
+                        ? trim($x['localName'])
+                        : (isset($x['name']) && is_string($x['name']) ? trim($x['name']) : 'Festività');
+                    $festivita[$x['date']] = $nome;
                 }
             }
         }
-        if (count($date) >= 8) {   // risposta plausibile: l'Italia ha 11-12 festività nazionali
+        if (count($festivita) >= 8) {   // risposta plausibile: l'Italia ha 11-12 festività nazionali
+            ksort($festivita);
             $cartella = cartellaDati();
             if (is_dir($cartella) || @mkdir($cartella, 0700, true)) {
-                @file_put_contents($file, json_encode($date), LOCK_EX);
+                @file_put_contents($file, json_encode($festivita, JSON_UNESCAPED_UNICODE), LOCK_EX);
             }
-            return $date;
+            return $festivita;
         }
         logAuto('API festivi: risposta inattesa, uso il calendario interno.');
     } catch (Errore $e) {
         logAuto('API festivi non raggiungibile, uso il calendario interno. (' . $e->getMessage() . ')');
     }
-    return festiviInterni($anno);
+    return festivitaInterne($anno);
+}
+
+/** Solo le date delle festività nazionali dell'anno. */
+function festiviItalia($anno)
+{
+    return array_keys(festivitaItalia($anno));
 }
 
 // -- stato dell'ultima esecuzione --

@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-adecco
 category: automation
 name: Adecco
-version: "2.3.1"
+version: "2.4.0"
 tagline: Registro presenze e timbrature su Adecco BadgeBox
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-adecco/icon.svg
 description: >-
@@ -33,6 +33,6 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Le assenze mostrano anche la nota della richiesta, se presente.
+  Le festività compaiono anche su domeniche e sabati, con il nome nelle note (Pasqua, Festa della Liberazione...).
 submitter: Gianmaria
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store

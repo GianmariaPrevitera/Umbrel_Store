@@ -655,8 +655,13 @@
   const formatHours = minutes => `${Math.floor(minutes / 60)}h ${pad2(minutes % 60)}m`;
 
   // Badge della giornata (tutti i tipi tranne "Regolare", più lo straordinario).
-  function generateTags(punches, overtimeMinutes) {
+  function generateTags(punches, overtimeMinutes, extraTags = []) {
     const tags = new Map();
+
+    // Tag della giornata non legati a una timbratura (es. festività su un giorno non lavorativo).
+    for (const label of extraTags) {
+      tags.set(label, "red");
+    }
 
     for (const punch of punches) {
       const type = punchType(punch);
@@ -748,7 +753,7 @@
 
       const punches = Array.isArray(record.punches) ? record.punches : [];
       const day = summarizeDay(punches);
-      const tags = generateTags(punches, day.overtime);
+      const tags = generateTags(punches, day.overtime, Array.isArray(record.tags) ? record.tags : []);
 
       totals.worked += day.ordinary;
       totals.overtime += day.overtime;
