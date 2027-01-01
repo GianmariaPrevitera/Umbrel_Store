@@ -963,6 +963,13 @@ function assenzeDalMese(array $richieste, $ym)
                 $pause[] = ['start' => substr((string)$x['start'], 0, 5), 'end' => substr((string)$x['end'], 0, 5)];
             }
         }
+        $nota = '';
+        foreach (['note', 'notes', 'description'] as $chiave) {   // testo libero della richiesta, se presente
+            if (isset($r[$chiave]) && is_string($r[$chiave]) && trim($r[$chiave]) !== '') {
+                $nota = trim($r[$chiave]);
+                break;
+            }
+        }
         $giorniSchema = comeArray(isset($r['value_schema_days']) ? $r['value_schema_days'] : null);
         $giorni = eLista($giorniSchema) ? [] : array_keys($giorniSchema);
         if (!$giorni) {
@@ -978,6 +985,7 @@ function assenzeDalMese(array $richieste, $ym)
                     'start' => $tratto[0],
                     'end' => $tratto[1],
                     'label' => (string)(isset($r['voice_name']) ? $r['voice_name'] : ''),
+                    'note' => $nota,
                 ];
             }
         }
@@ -1068,10 +1076,9 @@ function costruisciAttendance(array $turni, array $assenze)
 
     foreach ($assenze as $a) {
         $k = $voce($a['day']);
-        $giorni[$k]['punti'][] = [$a['start'], ['time' => $a['start'] . ' - ' . $a['end'], 'type' => 'absence']];
-        $nota = $a['label'] !== '' ? 'Assenza: ' . $a['label'] : '';
-        if ($nota !== '' && !in_array($nota, $giorni[$k]['note'], true)) {
-            $giorni[$k]['note'][] = $nota;
+        $giorni[$k]['punti'][] = [$a['start'], ['time' => $a['start'] . ' - ' . $a['end'], 'type' => 'absence', 'label' => $a['label']]];
+        if ($a['note'] !== '' && !in_array($a['note'], $giorni[$k]['note'], true)) {
+            $giorni[$k]['note'][] = $a['note'];
         }
     }
 
@@ -1092,10 +1099,43 @@ function costruisciAttendance(array $turni, array $assenze)
     return $risultato;
 }
 
+/**
+ * Festività nazionali del mese come assenze "Festività" (orario del turno automatico, es. 09-13 e 14-18).
+ * Si aggiungono solo nei giorni lavorativi e senza dati: se BadgeBox ha già turni o assenze, restano quelli.
+ */
+function aggiungiFestivita(array $attendance, $ym)
+{
+    list($anno, $mese) = array_map('intval', explode('-', $ym));
+    $auto = impostazioni()['auto'];
+    try {
+        $turno = costruisciConfigAuto(true, '06:00', $auto['fasce'], $auto['giorni'])['turno'];
+        $festivi = festiviItalia($anno);
+    } catch (Errore $e) {
+        return $attendance;
+    }
+    $tratti = $turno['pause_in'] !== ''
+        ? [[$turno['time_in'], $turno['pause_in']], [$turno['pause_out'], $turno['time_out']]]
+        : [[$turno['time_in'], $turno['time_out']]];
+    foreach ($festivi as $data) {
+        if (strpos($data, sprintf('%04d-%02d-', $anno, $mese)) !== 0
+            || !in_array((int)date('N', strtotime($data)), $auto['giorni'], true)) {
+            continue;
+        }
+        $chiave = $anno . '-' . $mese . '-' . (int)substr($data, 8, 2);
+        if (isset($attendance[$chiave])) {
+            continue;
+        }
+        $attendance[$chiave] = ['punches' => array_map(function ($t) {
+            return ['time' => $t[0] . ' - ' . $t[1], 'type' => 'absence', 'label' => 'Festività'];
+        }, $tratti)];
+    }
+    return $attendance;
+}
+
 function datiDelMese($ym, array $cred, $conFerie = false)
 {
     list($turni, $assenze, $utente) = leggiMese($ym, $cred);
-    $attendance = costruisciAttendance($turni, $assenze);
+    $attendance = aggiungiFestivita(costruisciAttendance($turni, $assenze), $ym);
     $dati = [
         'month' => $ym,
         'generated' => date('d/m/Y H:i'),

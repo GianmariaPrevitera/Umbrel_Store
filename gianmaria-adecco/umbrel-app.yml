@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-adecco
 category: automation
 name: Adecco
-version: "2.2.0"
+version: "2.3.1"
 tagline: Registro presenze e timbrature su Adecco BadgeBox
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-adecco/icon.svg
 description: >-
@@ -33,6 +33,6 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Nelle Impostazioni si scelgono i giorni lavorativi (massimo 5 su 7): valgono per la timbratura automatica, per il timesheet (ultimo giorno lavorativo) e per le richieste ferie.
+  Le assenze mostrano anche la nota della richiesta, se presente.
 submitter: Gianmaria
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store

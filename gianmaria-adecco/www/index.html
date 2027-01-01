@@ -656,14 +656,23 @@
 
   // Badge della giornata (tutti i tipi tranne "Regolare", più lo straordinario).
   function generateTags(punches, overtimeMinutes) {
-    const types = new Set(punches.map(punchType).filter(type => type !== REGULAR_TYPE));
+    const tags = new Map();
 
-    if (overtimeMinutes > 0) {
-      types.add(OVERTIME_TYPE);
+    for (const punch of punches) {
+      const type = punchType(punch);
+
+      if (type !== REGULAR_TYPE) {
+        // Le assenze mostrano il loro nome (Ferie, ROL, Festività…), non il generico "Assenza".
+        tags.set(isAbsence(punch) && punch.label ? punch.label : type.label, type.color);
+      }
     }
 
-    return [...types].map(type =>
-      `<span class="tag tag-${type.color}">${escapeHtml(type.label)}</span>`
+    if (overtimeMinutes > 0) {
+      tags.set(OVERTIME_TYPE.label, OVERTIME_TYPE.color);
+    }
+
+    return [...tags].map(([label, color]) =>
+      `<span class="tag tag-${color}">${escapeHtml(label)}</span>`
     ).join("");
   }
 
