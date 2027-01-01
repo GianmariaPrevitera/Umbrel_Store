@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-adecco
 category: automation
 name: Adecco
-version: "2.0.0"
+version: "2.2.0"
 tagline: Registro presenze e timbrature su Adecco BadgeBox
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-adecco/icon.svg
 description: >-
@@ -12,7 +12,10 @@ description: >-
   Dalla pagina puoi timbrare o eliminare i turni della settimana corrente e inviare il timesheet (da lunedì a domenica, tagliato a fine mese).
 
 
-  Ogni giorno lavorativo (lunedì-venerdì), alle 06:00, l'app timbra in automatico il turno 09-13 / 14-18 in background (salta festivi nazionali, assenze e giorni già timbrati). Il venerdì invia anche il timesheet della settimana. Se BadgeBox non risponde non riprova e manda un avviso al webhook.
+  Nei giorni lavorativi (di default lunedì-venerdì, a scelta dalle Impostazioni), alle 06:00, l'app timbra in automatico il turno 09-13 / 14-18 in background (salta festivi nazionali, assenze e giorni già timbrati). L'ultimo giorno lavorativo della settimana invia anche il timesheet. Se BadgeBox non risponde non riprova e manda un avviso al webhook.
+
+
+  Dal pulsante + si inserisce un turno oppure si invia una richiesta di ferie (anche per più giorni).
 
 
   Dall'ingranaggio si gestiscono tutte le impostazioni: credenziali, timbratura automatica, avviso, monte ore ferie e Base URL. Tutto il backend è raggiungibile come API sotto /api/.
@@ -30,6 +33,6 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Nuova pagina Impostazioni (credenziali, timbratura automatica, avviso, monte ore ferie, Base URL), API sotto /api/ e supporto al Base URL come Jellyfin e Navidrome.
+  Nelle Impostazioni si scelgono i giorni lavorativi (massimo 5 su 7): valgono per la timbratura automatica, per il timesheet (ultimo giorno lavorativo) e per le richieste ferie.
 submitter: Gianmaria
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store

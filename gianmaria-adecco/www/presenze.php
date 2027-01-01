@@ -6,18 +6,19 @@
  * sotto un Base URL); la vecchia forma presenze.php?a=<azione> funziona ancora.
  *   GET  api/dati?mese=YYYY-MM[&ferie=1]   dati del mese letti da BadgeBox (con ferie=1 anche le ferie dell'anno)
  *   POST api/timbra                        {"data","tipo","fasce","nota"}  crea il turno, sostituendo quelli del giorno
+ *   POST api/ferie                         {"data","al","fasce","nota"}  richiesta di ferie per un giorno o un periodo (una per giorno lavorativo)
  *   POST api/elimina-giorno                {"data"}                        elimina tutti i turni del giorno
  *   POST api/timesheet                     {}                              invia il timesheet della settimana corrente
  *   GET  api/config                        {"configurata","username"} (la password non esce mai dal server)
  *   POST api/config-salva                  {"username","password"}         login di prova e salvataggio (password vuota = invariata)
  *   GET  api/impostazioni                  impostazioni generali + credenziali + esito dell'ultima esecuzione automatica
- *   POST api/impostazioni-salva            {"baseUrl","auto":{"attiva","ora","fasce"},"avviso":{"url","token"},"ferieOre"}
+ *   POST api/impostazioni-salva            {"baseUrl","auto":{"attiva","ora","fasce","giorni":[1..7, al massimo 5]},"avviso":{"url","token"},"ferieOre"}
  *   GET  api/auto-stato                    esiti dell'ultima timbratura / timesheet automatici
- *   POST api/auto-esegui                   {}                              esegue subito timbratura (e, di venerdì, timesheet) come lo scheduler
+ *   POST api/auto-esegui                   {}                              esegue subito timbratura (e, a fine settimana, timesheet) come lo scheduler
  * Le modifiche manuali sono ammesse solo per la settimana corrente (lunedì-domenica); non si può timbrare dopo oggi.
  *
  * Impostazioni generali: settings.json nella cartella dati (DATA_DIR, di default ./data). Per ogni voce vale
- * il valore salvato dalla pagina, altrimenti la variabile d'ambiente (BASE_URL, AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE,
+ * il valore salvato dalla pagina, altrimenti la variabile d'ambiente (BASE_URL, AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE, AUTO_GIORNI,
  * AVVISO_URL, AVVISO_TOKEN), altrimenti il predefinito. Le credenziali BadgeBox stanno in credentials.json.
  *
  * Base URL (come Jellyfin e Navidrome): se impostato (es. /adecco) l'app risponde su /adecco/ oltre che sulla
@@ -38,6 +39,7 @@ const MAX_CORPO = 10000;    // byte massimi accettati nelle richieste POST
 
 // Tipi di timbratura (campo id_track_voice): -1 normale, 251 smart working, 252 trasferta.
 const TIPO_NORMALE = '-1';
+const ID_VOCE_FERIE = '2555';   // sotto-tipologia "Ferie" delle richieste di assenza
 const TIPI_VALIDI = ['-1', '251', '252'];
 const ETICHETTE_TIPO = ['251' => 'smart working', '252' => 'trasferta'];
 
@@ -272,6 +274,26 @@ function salvaCredenziali(array $corpo)
 // --- Impostazioni generali -------------------------------------------------------
 
 const FERIE_ORE_PREDEFINITE = 173;
+const GIORNI_LAVORATIVI_MAX = 5;
+const NOMI_GIORNI = [1 => 'lun', 2 => 'mar', 3 => 'mer', 4 => 'gio', 5 => 'ven', 6 => 'sab', 7 => 'dom'];
+
+/** Giorni lavorativi come numeri ISO (1 = lunedì ... 7 = domenica), ordinati e senza doppioni. Accetta un array o "1,2,3". */
+function normalizzaGiorni($valore)
+{
+    $lista = is_array($valore) ? $valore : explode(',', (string)$valore);
+    $giorni = [];
+    foreach ($lista as $g) {
+        if (!is_numeric($g) || (int)$g != $g || $g < 1 || $g > 7) {
+            throw new Errore('giorni lavorativi non validi (da 1 = lunedì a 7 = domenica).');
+        }
+        $giorni[(int)$g] = (int)$g;
+    }
+    sort($giorni);
+    if (!$giorni || count($giorni) > GIORNI_LAVORATIVI_MAX) {
+        throw new Errore('seleziona da 1 a ' . GIORNI_LAVORATIVI_MAX . ' giorni lavorativi.');
+    }
+    return $giorni;
+}
 
 function fileImpostazioni()
 {
@@ -324,6 +346,11 @@ function impostazioni()
     } catch (Errore $e) {
         $base = '';
     }
+    try {
+        $giorni = normalizzaGiorni($salvato('auto', 'giorni', ambiente('AUTO_GIORNI', '1,2,3,4,5')));
+    } catch (Errore $e) {
+        $giorni = [1, 2, 3, 4, 5];
+    }
     $attivaEnv = !in_array(strtolower(trim((string)ambiente('AUTO_ATTIVA', '1'))), ['0', 'no', 'false', 'off'], true);
     return [
         'baseUrl' => $base,
@@ -331,6 +358,7 @@ function impostazioni()
             'attiva' => (bool)$salvato('auto', 'attiva', $attivaEnv),
             'ora' => (string)$salvato('auto', 'ora', ambiente('AUTO_ORA', '06:00')),
             'fasce' => (string)$salvato('auto', 'fasce', ambiente('AUTO_FASCE', '09-13 14-18')),
+            'giorni' => $giorni,
         ],
         'avviso' => [
             'url' => (string)$salvato('avviso', 'url', ambiente('AVVISO_URL', '')),
@@ -373,8 +401,9 @@ function salvaImpostazioni(array $corpo)
         $attiva = array_key_exists('attiva', $a) ? (bool)$a['attiva'] : $ora['attiva'];
         $orario = isset($a['ora']) && is_string($a['ora']) ? trim($a['ora']) : $ora['ora'];
         $fasce = isset($a['fasce']) && is_string($a['fasce']) ? preg_replace('/\s+/', ' ', trim($a['fasce'])) : $ora['fasce'];
-        $conf = costruisciConfigAuto($attiva, $orario, $fasce);   // solleva Errore se non valide
-        $s['auto'] = ['attiva' => $conf['attiva'], 'ora' => $conf['ora'], 'fasce' => $fasce];
+        $giorni = array_key_exists('giorni', $a) ? $a['giorni'] : $ora['giorni'];
+        $conf = costruisciConfigAuto($attiva, $orario, $fasce, $giorni);   // solleva Errore se non valide
+        $s['auto'] = ['attiva' => $conf['attiva'], 'ora' => $conf['ora'], 'fasce' => $fasce, 'giorni' => $conf['giorni']];
     }
 
     if (isset($corpo['avviso']) && is_array($corpo['avviso'])) {
@@ -464,7 +493,7 @@ class BadgeBox
     {
         $intestazioni[] = 'User-Agent: Mozilla/5.0';
         $intestazioni[] = 'Expect:';
-        $corpo = $campi !== null ? http_build_query($campi, '', '&', PHP_QUERY_RFC3986) : null;
+        $corpo = is_array($campi) ? http_build_query($campi, '', '&', PHP_QUERY_RFC3986) : $campi;   // array = form urlencoded, stringa = corpo già pronto
 
         if (function_exists('curl_init')) {
             $opzioni = [
@@ -663,6 +692,79 @@ class BadgeBox
         $messaggio = messaggioErrore($risposta);
         if ($messaggio !== null) {
             throw new Errore("Timbratura del $data fallita: $messaggio");
+        }
+        return $testo;
+    }
+
+    /**
+     * Richiesta di ferie per il giorno YYYY-MM-DD (leave/create). Il modulo di BadgeBox è multipart e
+     * autentica con il cookie "code"; le pause sono gli intervalli da togliere all'assenza.
+     */
+    public function creaRichiestaFerie($giorno, array $turno, $nota = '')
+    {
+        list($anno, $mese, $gg) = explode('-', $giorno);
+        $oggi = date('Y-m-d');
+        list($oa, $om, $og) = explode('-', $oggi);
+        $pause = $turno['pause_in'] !== '' ? [['start' => $turno['pause_in'], 'end' => $turno['pause_out']]] : [];
+        $data = "$gg/$mese/$anno";
+        $coppie = [
+            ['from_user', (string)$this->idEmpl],
+            ['type', '1'],
+            ['id_voice_1', ID_VOCE_FERIE],
+            ['id_voice_3', '2558'],
+            ['id_voice_4', '7587'],
+            ['id_voice_5', '1:7583'],
+            ['day', $giorno],
+            ['fk-day', $data],
+            ['from', $oggi],
+            ['fk-ref_date', "$og/$om/$oa"],
+            ['protocol', ''],
+            ['from', $giorno],
+            ['fk-from', $data],
+            ['h_from', $turno['time_in']],
+            ['h_to', $turno['time_out']],
+            ['h_pause_from', $turno['pause_in']],
+            ['h_pause_to', $turno['pause_out']],
+            ['minutes', '0'],
+            ['id_contract', '-1'],
+            ['note', $nota],
+            ['files', '', true],
+            ['id_voice', ID_VOCE_FERIE],
+            ['pauses', json_encode($pause)],
+            ['acpt_0', '0'],
+            ['approve', '0'],
+        ];
+        $confine = '----WebKitFormBoundary' . bin2hex(random_bytes(8));
+        $corpo = '';
+        foreach ($coppie as $c) {
+            $corpo .= "--$confine\r\n";
+            if (isset($c[2])) {   // campo file vuoto, come lo invia il browser
+                $corpo .= 'Content-Disposition: form-data; name="' . $c[0] . "\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n";
+            } else {
+                $corpo .= 'Content-Disposition: form-data; name="' . $c[0] . "\"\r\n\r\n" . $c[1] . "\r\n";
+            }
+        }
+        $corpo .= "--$confine--\r\n";
+        $query = http_build_query([
+            'lang' => $this->lang,
+            'device_id' => DEVICE_ID,
+            'device_platform' => 'www',
+            'device_name' => 'Web site 43',
+            'app_version' => '1.0',
+            'csfr_token' => $this->csrf,
+            'session' => $this->session,
+        ], '', '&', PHP_QUERY_RFC3986);
+        $testo = self::http(urlApi() . '/leave/create?' . $query, $corpo, [
+            'Content-Type: multipart/form-data; boundary=' . $confine,
+            'Accept: */*',
+            'X-Requested-With: XMLHttpRequest',
+            'Origin: ' . urlBase(),
+            'Referer: ' . urlBase() . '/app/requests.php?param=',
+            'Cookie: code=' . $this->session,
+        ]);
+        $messaggio = messaggioErrore(self::json($testo));
+        if ($messaggio !== null) {
+            throw new Errore("Richiesta ferie del $gg-$mese-$anno fallita: $messaggio");
         }
         return $testo;
     }
@@ -1064,13 +1166,9 @@ function descriviTimbratura($giorno, array $turno, $etichetta = '', $nota = '')
 }
 
 /** Timbratura manuale di un giorno: stesse regole di `timbratura.py [tipo] [DATA] [fasce] [nota]`. */
-function timbra(array $corpo, array $cred)
+/** Fasce dal corpo della richiesta (al massimo due, formato 09-13); [] = orario predefinito. */
+function fasceDalCorpo(array $corpo)
 {
-    $giorno = giornoDellaRichiesta($corpo, false);
-    $tipo = isset($corpo['tipo']) ? (string)$corpo['tipo'] : TIPO_NORMALE;
-    if (!tipoValido($tipo)) {
-        throw new Errore('tipo non valido (ammessi: -1, 251, 252).');
-    }
     $fasce = isset($corpo['fasce']) ? $corpo['fasce'] : [];
     $fasceOk = is_array($fasce) && count($fasce) <= 2;
     if ($fasceOk) {
@@ -1083,7 +1181,76 @@ function timbra(array $corpo, array $cred)
     if (!$fasceOk) {
         throw new Errore('fasce non valide (al massimo due, formato 08-13).');
     }
-    $fasce = array_values($fasce);
+    return array_values($fasce);
+}
+
+/**
+ * Richiesta di ferie per un giorno o un periodo (data, al facoltativo): una richiesta per ogni giorno
+ * lavorativo (secondo le impostazioni), senza festivi nazionali. Si ferma al primo errore dicendo quanti giorni erano già partiti.
+ */
+function richiediFerie(array $corpo, array $cred)
+{
+    $dal = isset($corpo['data']) ? (string)$corpo['data'] : '';
+    $al = isset($corpo['al']) && $corpo['al'] !== '' ? (string)$corpo['al'] : $dal;
+    if (!dataValida($dal) || !dataValida($al)) {
+        throw new Errore('date non valide (atteso YYYY-MM-DD).');
+    }
+    if ($al < $dal) {
+        throw new Errore('la data finale precede quella iniziale.');
+    }
+    $inizio = new DateTimeImmutable($dal);
+    $fine = new DateTimeImmutable($al);
+    if ($inizio->diff($fine)->days > 30) {
+        throw new Errore('periodo troppo lungo (massimo 31 giorni per richiesta).');
+    }
+    $fasce = fasceDalCorpo($corpo);
+    $nota = trim(isset($corpo['nota']) ? (string)$corpo['nota'] : '');
+    $turno = $fasce ? turnoDaFasce($fasce) : turnoDaEnv($cred);
+
+    $giorni = [];
+    $festivi = [];
+    $lavorativi = impostazioni()['auto']['giorni'];
+    for ($g = $inizio; $g <= $fine; $g = $g->modify('+1 day')) {
+        $anno = (int)$g->format('Y');
+        if (!isset($festivi[$anno])) {
+            $festivi[$anno] = festiviItalia($anno);
+        }
+        if (in_array((int)$g->format('N'), $lavorativi, true) && !in_array($g->format('Y-m-d'), $festivi[$anno], true)) {
+            $giorni[] = $g->format('Y-m-d');
+        }
+    }
+    if (!$giorni) {
+        throw new Errore('nel periodo non ci sono giorni lavorativi (giorni non lavorativi e festivi esclusi).');
+    }
+
+    $inviati = 0;
+    foreach ($giorni as $giorno) {
+        try {
+            conClient($cred, function ($bb) use ($giorno, $turno, $nota) {
+                return $bb->creaRichiestaFerie($giorno, $turno, $nota);
+            });
+        } catch (Errore $e) {
+            throw new Errore($e->getMessage() . ($inviati ? " (richieste già inviate: $inviati)" : ''));
+        }
+        $inviati++;
+    }
+
+    $orario = $turno['time_in'] . '-' . $turno['time_out']
+        . ($turno['pause_in'] !== '' ? ', pausa ' . $turno['pause_in'] . '-' . $turno['pause_out'] : ', senza pausa');
+    $quando = $inviati === 1
+        ? date('d/m/Y', strtotime($giorni[0]))
+        : $inviati . ' giorni, dal ' . date('d/m', strtotime($giorni[0])) . ' al ' . date('d/m', strtotime($giorni[$inviati - 1]));
+    return ['ok' => true, 'giorni' => $inviati, 'messaggio' => "Richiesta ferie inviata: $quando ($orario)."];
+}
+
+function timbra(array $corpo, array $cred)
+{
+    $giorno = giornoDellaRichiesta($corpo, false);
+    $tipo = isset($corpo['tipo']) ? (string)$corpo['tipo'] : TIPO_NORMALE;
+    if (!tipoValido($tipo)) {
+        throw new Errore('tipo non valido (ammessi: -1, 251, 252).');
+    }
+    $fasce = fasceDalCorpo($corpo);
     $nota = trim(isset($corpo['nota']) ? (string)$corpo['nota'] : '');
     $turno = $fasce ? turnoDaFasce($fasce) : turnoDaEnv($cred);
     $sostituiti = conClient($cred, function ($bb) use ($giorno, $turno, $tipo, $nota) {
@@ -1132,11 +1299,11 @@ function inviaTimesheet(array $cred)
 
 // --- Timbratura automatica in background -------------------------------------------
 // Avviata dal servizio "scheduler" di docker-compose:  php presenze.php auto
-// Dal lunedì al venerdì, dall'ora AUTO_ORA in poi, timbra il turno AUTO_FASCE. Non timbra nei festivi
+// Nei giorni lavorativi (default lunedì-venerdì), dall'ora indicata in poi, timbra il turno. Non timbra nei festivi
 // nazionali, se il giorno ha già un turno o se c'è un'assenza (ferie, ROL...). Se BadgeBox non risponde non
-// si riprova: l'errore va nei log e parte un avviso (AVVISO_URL / AVVISO_TOKEN). Il venerdì, dopo la timbratura, invia anche il
+// si riprova: l'errore va nei log e parte un avviso (AVVISO_URL / AVVISO_TOKEN). L'ultimo giorno lavorativo della settimana, dopo la timbratura, invia anche il
 // timesheet della settimana (lunedì-domenica, diviso a fine mese). Esiti dell'ultimo giorno in auto-stato.json.
-// Prova a mano (timbra e, di venerdì, invia il timesheet, davvero):  php presenze.php auto-adesso
+// Prova a mano (timbra e, a fine settimana, invia il timesheet, davvero):  php presenze.php auto-adesso
 
 function logAuto($messaggio)
 {
@@ -1179,11 +1346,12 @@ function inviaAvviso($testo)
 }
 
 /**
- * Valida e prepara la configurazione della timbratura automatica (ora HH:MM, fasce "09-13 14-18").
+ * Valida e prepara la configurazione della timbratura automatica (ora HH:MM, fasce "09-13 14-18", giorni lavorativi).
  * Due fasce che si toccano ("09-13 13-18") diventano un turno unico senza pausa (09:00-18:00).
  */
-function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto)
+function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto, $giorniValore = [1, 2, 3, 4, 5])
 {
+    $giorni = normalizzaGiorni($giorniValore);
     $ora = normalizzaOra(trim((string)$oraTesto));
     if ($ora === null) {
         throw new Errore('ora della timbratura automatica non valida (formato HH:MM).');
@@ -1204,14 +1372,14 @@ function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto)
             $fasce = [$inizio1 . '-' . $fine2];
         }
     }
-    return ['attiva' => (bool)$attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'turno' => turnoDaFasce($fasce)];
+    return ['attiva' => (bool)$attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'giorni' => $giorni, 'turno' => turnoDaFasce($fasce)];
 }
 
 /** Configurazione automatica in vigore (dalle impostazioni, riletta a ogni giro dello scheduler). */
 function configAutomazione()
 {
     $a = impostazioni()['auto'];
-    return costruisciConfigAuto($a['attiva'], $a['ora'], $a['fasce']);
+    return costruisciConfigAuto($a['attiva'], $a['ora'], $a['fasce'], $a['giorni']);
 }
 
 // -- festivi nazionali: API Nager.Date (con cache nella cartella dati), calendario interno se non risponde --
@@ -1313,8 +1481,8 @@ function scriviStatoAuto(array $stato)
 function eseguiAutomazione($giorno, array $conf)
 {
     $data = new DateTimeImmutable($giorno);
-    if ((int)$data->format('N') >= 6) {
-        return ['esito' => 'saltato', 'messaggio' => 'weekend'];
+    if (!in_array((int)$data->format('N'), $conf['giorni'], true)) {
+        return ['esito' => 'saltato', 'messaggio' => 'giorno non lavorativo'];
     }
     if (in_array($giorno, festiviItalia((int)$data->format('Y')), true)) {
         return ['esito' => 'saltato', 'messaggio' => 'festivo nazionale'];
@@ -1338,7 +1506,7 @@ function eseguiAutomazione($giorno, array $conf)
 }
 
 /**
- * Periodi del timesheet del venerdì: la settimana lunedì-domenica, divisa a fine mese se lo attraversa.
+ * Periodi del timesheet dell'ultimo giorno lavorativo: la settimana lunedì-domenica, divisa a fine mese se lo attraversa.
  * Un periodo che inizia dopo oggi (mese nuovo non ancora iniziato) resta fuori: lo si invia a mano.
  */
 function periodiTimesheetVenerdi(DateTimeImmutable $oggi)
@@ -1355,14 +1523,14 @@ function periodiTimesheetVenerdi(DateTimeImmutable $oggi)
 }
 
 /**
- * Invia il timesheet della settimana (solo di venerdì, a prescindere da festivi e assenze).
+ * Invia il timesheet della settimana (solo l'ultimo giorno lavorativo della settimana, a prescindere da festivi e assenze).
  * $fatti = periodi già inviati oggi: si aggiorna man mano, così un nuovo tentativo non li reinvia.
  */
-function eseguiTimesheetAutomatico(array &$fatti)
+function eseguiTimesheetAutomatico(array $conf, array &$fatti)
 {
     $oggi = new DateTimeImmutable('today');
-    if ((int)$oggi->format('N') !== 5) {
-        return ['esito' => 'saltato', 'messaggio' => 'oggi non è venerdì'];
+    if ((int)$oggi->format('N') !== max($conf['giorni'])) {
+        return ['esito' => 'saltato', 'messaggio' => "oggi non è l'ultimo giorno lavorativo della settimana"];
     }
     $cred = leggiCredenziali();
     $inviati = [];
@@ -1393,7 +1561,7 @@ function compitoDaEseguire(array $prec, $oggi, DateTimeImmutable $adesso, array 
 }
 
 /**
- * Un giro di controllo: timbratura del giorno e, di venerdì, timesheet. Ogni compito ha il suo stato
+ * Un giro di controllo: timbratura del giorno e, a fine settimana, timesheet. Ogni compito ha il suo stato
  * (auto-stato.json); un errore non si ritenta, manda un avviso. Ritorna gli esiti dei compiti eseguiti in questo giro.
  */
 function passoAutomazione(array $conf, $forza = false)
@@ -1407,7 +1575,7 @@ function passoAutomazione(array $conf, $forza = false)
     $eseguiti = [];
     foreach (['timbratura', 'timesheet'] as $nome) {
         $prec = isset($stato[$nome]) && is_array($stato[$nome]) ? $stato[$nome] : [];
-        if ($nome === 'timesheet' && !$forza && (int)$adesso->format('N') !== 5) {
+        if ($nome === 'timesheet' && !$forza && (int)$adesso->format('N') !== max($conf['giorni'])) {
             continue;
         }
         if (!$forza && !compitoDaEseguire($prec, $oggi, $adesso, $conf)) {
@@ -1416,7 +1584,7 @@ function passoAutomazione(array $conf, $forza = false)
         $fatti = isset($prec['giorno'], $prec['fatti']) && $prec['giorno'] === $oggi && is_array($prec['fatti'])
             ? $prec['fatti'] : [];
         try {
-            $r = $nome === 'timbratura' ? eseguiAutomazione($oggi, $conf) : eseguiTimesheetAutomatico($fatti);
+            $r = $nome === 'timbratura' ? eseguiAutomazione($oggi, $conf) : eseguiTimesheetAutomatico($conf, $fatti);
         } catch (Errore $e) {
             $r = ['esito' => 'errore', 'messaggio' => $e->getMessage()];
         }
@@ -1444,7 +1612,10 @@ function automazione()
     while (true) {
         try {
             $conf = configAutomazione();
-            $stato = $conf['attiva'] ? "attiva: lun-ven dalle {$conf['ora']}, turno {$conf['fasce']}." : 'disattivata.';
+            $nomi = implode('-', array_map(function ($g) {
+                return NOMI_GIORNI[$g];
+            }, $conf['giorni']));
+            $stato = $conf['attiva'] ? "attiva: $nomi dalle {$conf['ora']}, turno {$conf['fasce']}." : 'disattivata.';
             if ($stato !== $ultimoStato) {
                 logAuto("timbratura automatica $stato");
                 $ultimoStato = $stato;
@@ -1501,7 +1672,7 @@ function azioneRichiesta()
     }
     $percorso = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/', PHP_URL_PATH);
     $nome = basename(is_string($percorso) ? $percorso : '/');
-    return in_array($nome, ['dati', 'timbra', 'elimina-giorno', 'timesheet', 'config', 'config-salva', 'impostazioni', 'impostazioni-salva', 'auto-stato', 'auto-esegui'], true) ? $nome : '';
+    return in_array($nome, ['dati', 'timbra', 'elimina-giorno', 'timesheet', 'config', 'config-salva', 'impostazioni', 'impostazioni-salva', 'auto-stato', 'auto-esegui', 'ferie'], true) ? $nome : '';
 }
 
 /** Serve la pagina index.html (o presenze.html), riletta a ogni richiesta. */
@@ -1579,13 +1750,15 @@ function principale()
         } elseif ($azione === 'auto-esegui') {
             leggiCorpoJson();
             rispondiJson(200, ['eseguiti' => passoAutomazione(configAutomazione(), true) ?: new stdClass()]);
-        } elseif ($azione === 'timbra' || $azione === 'elimina-giorno' || $azione === 'timesheet') {
+        } elseif ($azione === 'timbra' || $azione === 'elimina-giorno' || $azione === 'timesheet' || $azione === 'ferie') {
             $corpo = leggiCorpoJson();
             $cred = leggiCredenziali();
             if ($azione === 'timbra') {
                 rispondiJson(200, timbra($corpo, $cred));
             } elseif ($azione === 'timesheet') {
                 rispondiJson(200, inviaTimesheet($cred));
+            } elseif ($azione === 'ferie') {
+                rispondiJson(200, richiediFerie($corpo, $cred));
             }
             rispondiJson(200, eliminaGiornoRichiesta($corpo, $cred));
         } else {

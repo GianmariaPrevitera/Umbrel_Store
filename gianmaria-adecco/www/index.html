@@ -1031,61 +1031,126 @@
       </td>`;
   }
 
-  // Form di timbratura mostrato dentro SweetAlert2.
-  const STAMP_FORM_HTML = `
-    <div class="text-start">
-      <div class="mb-3">
-        <label class="form-label" for="stampType">Tipo</label>
-        <select class="form-select" id="stampType">
-          <option value="-1">Regolare</option>
-          <option value="251">Smart working</option>
-          <option value="252">Trasferta</option>
-        </select>
-      </div>
-
+  // Campi orario delle due schede (prefisso "s" = turno, "l" = ferie).
+  const timeFields = prefix => `
       <div class="row g-2 mb-2">
         <div class="col-6">
-          <label class="form-label" for="stampIn">Ingresso</label>
-          <input class="form-control" type="time" id="stampIn">
+          <label class="form-label" for="${prefix}In">Ingresso</label>
+          <input class="form-control" type="time" id="${prefix}In">
         </div>
         <div class="col-6">
-          <label class="form-label" for="stampOut">Uscita</label>
-          <input class="form-control" type="time" id="stampOut">
+          <label class="form-label" for="${prefix}Out">Uscita</label>
+          <input class="form-control" type="time" id="${prefix}Out">
         </div>
         <div class="col-6">
-          <label class="form-label" for="stampPauseIn">Inizio pausa</label>
-          <input class="form-control" type="time" id="stampPauseIn">
+          <label class="form-label" for="${prefix}PauseIn">Inizio pausa</label>
+          <input class="form-control" type="time" id="${prefix}PauseIn">
         </div>
         <div class="col-6">
-          <label class="form-label" for="stampPauseOut">Fine pausa</label>
-          <input class="form-control" type="time" id="stampPauseOut">
+          <label class="form-label" for="${prefix}PauseOut">Fine pausa</label>
+          <input class="form-control" type="time" id="${prefix}PauseOut">
         </div>
       </div>
 
       <label class="form-check mb-3">
-        <input class="form-check-input" type="checkbox" id="stampNoPause">
+        <input class="form-check-input" type="checkbox" id="${prefix}NoPause">
         <span class="form-check-label">Senza pausa</span>
-      </label>
+      </label>`;
 
-      <div class="mb-3">
-        <label class="form-label" for="stampNote">Nota</label>
-        <input class="form-control" type="text" id="stampNote" maxlength="200" autocomplete="off">
+  // Form "Inserisci" mostrato dentro SweetAlert2: scheda Turno e scheda Richiesta ferie.
+  const STAMP_FORM_HTML = `
+    <div class="text-start">
+      <ul class="nav nav-tabs mb-3">
+        <li class="nav-item">
+          <a href="#" class="nav-link active" data-tab="shift"><i class="ti ti-clock me-1"></i>Turno</a>
+        </li>
+        <li class="nav-item">
+          <a href="#" class="nav-link" data-tab="leave"><i class="ti ti-beach me-1"></i>Richiesta ferie</a>
+        </li>
+      </ul>
+
+      <div id="tabShift">
+        <div class="mb-3">
+          <label class="form-label" for="stampType">Tipo</label>
+          <select class="form-select" id="stampType">
+            <option value="-1">Regolare</option>
+            <option value="251">Smart working</option>
+            <option value="252">Trasferta</option>
+          </select>
+        </div>
+
+        ${timeFields("s")}
+
+        <div class="mb-3">
+          <label class="form-label" for="stampNote">Nota</label>
+          <input class="form-control" type="text" id="stampNote" maxlength="200" autocomplete="off">
+        </div>
+
+        <div class="text-secondary small">
+          Eventuali turni già presenti in questo giorno vengono sostituiti.
+        </div>
       </div>
 
-      <div class="text-secondary small">
-        Eventuali turni già presenti in questo giorno vengono sostituiti.
+      <div id="tabLeave" hidden>
+        <div class="row g-2 mb-3">
+          <div class="col-6">
+            <label class="form-label" for="leaveFrom">Dal</label>
+            <input class="form-control" type="date" id="leaveFrom">
+          </div>
+          <div class="col-6">
+            <label class="form-label" for="leaveTo">Al (facoltativo)</label>
+            <input class="form-control" type="date" id="leaveTo">
+          </div>
+        </div>
+
+        ${timeFields("l")}
+
+        <div class="mb-3">
+          <label class="form-label" for="leaveNote">Nota</label>
+          <input class="form-control" type="text" id="leaveNote" maxlength="200" autocomplete="off">
+        </div>
+
+        <div class="text-secondary small">
+          Una richiesta per ogni giorno lavorativo del periodo (secondo le Impostazioni): i festivi nazionali sono esclusi.
+        </div>
       </div>
     </div>`;
 
-  function setNoPause(noPause) {
-    el("stampNoPause").checked = noPause;
-    el("stampPauseIn").disabled = noPause;
-    el("stampPauseOut").disabled = noPause;
+  function setNoPause(prefix, noPause) {
+    el(`${prefix}NoPause`).checked = noPause;
+    el(`${prefix}PauseIn`).disabled = noPause;
+    el(`${prefix}PauseOut`).disabled = noPause;
+  }
+
+  function fillTimes(prefix) {
+    el(`${prefix}In`).value = DEFAULT_TIMES.checkin;
+    el(`${prefix}PauseIn`).value = DEFAULT_TIMES.pause_in;
+    el(`${prefix}PauseOut`).value = DEFAULT_TIMES.pause_out;
+    el(`${prefix}Out`).value = DEFAULT_TIMES.checkout;
+    setNoPause(prefix, false);
+    el(`${prefix}NoPause`).addEventListener("change", event => setNoPause(prefix, event.target.checked));
+  }
+
+  // Fasce ("09:00-13:00") dai campi di una scheda; null se manca qualche orario.
+  function readShifts(prefix) {
+    const checkin = el(`${prefix}In`).value;
+    const checkout = el(`${prefix}Out`).value;
+    const noPause = el(`${prefix}NoPause`).checked;
+    const pauseIn = el(`${prefix}PauseIn`).value;
+    const pauseOut = el(`${prefix}PauseOut`).value;
+
+    if (!checkin || !checkout || (!noPause && (!pauseIn || !pauseOut))) {
+      return null;
+    }
+
+    return noPause
+      ? [`${checkin}-${checkout}`]
+      : [`${checkin}-${pauseIn}`, `${pauseOut}-${checkout}`];
   }
 
   async function openStampDialog(iso) {
     const result = await Dialog.fire({
-      title: `Timbratura del ${toItalianDate(iso)}`,
+      title: "Inserisci",
       html: STAMP_FORM_HTML,
       showCancelButton: true,
       confirmButtonText: "Salva",
@@ -1093,32 +1158,46 @@
       showLoaderOnConfirm: true,
       allowOutsideClick: () => !Swal.isLoading(),
 
-      didOpen: () => {
-        el("stampIn").value = DEFAULT_TIMES.checkin;
-        el("stampPauseIn").value = DEFAULT_TIMES.pause_in;
-        el("stampPauseOut").value = DEFAULT_TIMES.pause_out;
-        el("stampOut").value = DEFAULT_TIMES.checkout;
-        setNoPause(false);
-        el("stampNoPause").addEventListener("change", event => setNoPause(event.target.checked));
+      didOpen: popup => {
+        fillTimes("s");
+        fillTimes("l");
+        el("leaveFrom").value = iso;
+
+        popup.querySelectorAll("[data-tab]").forEach(link => link.addEventListener("click", event => {
+          const leave = link.dataset.tab === "leave";
+
+          event.preventDefault();
+          popup.querySelectorAll("[data-tab]").forEach(other => other.classList.toggle("active", other === link));
+          el("tabShift").hidden = leave;
+          el("tabLeave").hidden = !leave;
+          Swal.resetValidationMessage();
+        }));
       },
 
       preConfirm: async () => {
-        const checkin = el("stampIn").value;
-        const checkout = el("stampOut").value;
-        const noPause = el("stampNoPause").checked;
-        const pauseIn = el("stampPauseIn").value;
-        const pauseOut = el("stampPauseOut").value;
+        const leave = !el("tabLeave").hidden;
+        const fasce = readShifts(leave ? "l" : "s");
 
-        if (!checkin || !checkout || (!noPause && (!pauseIn || !pauseOut))) {
+        if (!fasce) {
           Swal.showValidationMessage("Compila tutti gli orari.");
           return;
         }
 
-        const fasce = noPause
-          ? [`${checkin}-${checkout}`]
-          : [`${checkin}-${pauseIn}`, `${pauseOut}-${checkout}`];
-
         try {
+          if (leave) {
+            if (!el("leaveFrom").value) {
+              Swal.showValidationMessage("Indica il giorno delle ferie.");
+              return;
+            }
+
+            return await postJson(apiUrl("ferie"), {
+              data: el("leaveFrom").value,
+              al: el("leaveTo").value,
+              fasce,
+              nota: el("leaveNote").value.trim()
+            });
+          }
+
           return await postJson(apiUrl("timbra"), {
             data: iso,
             tipo: el("stampType").value,
@@ -1132,7 +1211,14 @@
     });
 
     if (result.isConfirmed) {
-      notify((result.value && result.value.messaggio) || "Timbratura inviata.");
+      const done = result.value || {};
+
+      notify(done.messaggio || (done.giorni ? "Richiesta ferie inviata." : "Timbratura inviata."));
+
+      if (done.giorni) {
+        vacation = { year: null, minutes: null };   // le ferie dell'anno vanno rilette
+      }
+
       loadMonth();
     }
   }
@@ -1207,8 +1293,18 @@
       <div class="fw-semibold mb-2">Timbratura automatica</div>
       <label class="form-check form-switch mb-2">
         <input class="form-check-input" type="checkbox" id="setAutoOn">
-        <span class="form-check-label">Attiva (lunedì-venerdì)</span>
+        <span class="form-check-label">Attiva</span>
       </label>
+      <div class="mb-2">
+        <div class="form-label">Giorni lavorativi <span class="text-secondary fw-normal">(massimo 5)</span></div>
+        <div class="d-flex flex-wrap gap-3" id="setDays">
+          ${["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"].map((name, index) => `
+          <label class="form-check mb-0">
+            <input class="form-check-input" type="checkbox" data-day="${index + 1}">
+            <span class="form-check-label">${name}</span>
+          </label>`).join("")}
+        </div>
+      </div>
       <div class="row g-2 mb-1">
         <div class="col-sm-4">
           <label class="form-label" for="setAutoTime">Ora</label>
@@ -1221,7 +1317,7 @@
         </div>
       </div>
       <div class="text-secondary small">
-        Ogni giorno lavorativo, all'ora indicata, timbra il turno; il venerdì invia anche il timesheet.
+        Nei giorni lavorativi, all'ora indicata, timbra il turno; l'ultimo giorno lavorativo della settimana invia anche il timesheet.
         Fasce che si toccano (09-13 13-18) = turno senza pausa.
       </div>
       <div class="text-secondary small mb-4" id="setAutoState"></div>
@@ -1271,6 +1367,18 @@
       .join(" · ");
   }
 
+  // Giorni lavorativi: al massimo 5 spuntati, gli altri si bloccano finché non ne togli uno.
+  const MAX_WORKING_DAYS = 5;
+  const dayBoxes = () => [...document.querySelectorAll("#setDays input[data-day]")];
+
+  function limitDays() {
+    const full = dayBoxes().filter(box => box.checked).length >= MAX_WORKING_DAYS;
+
+    dayBoxes().forEach(box => {
+      box.disabled = full && !box.checked;
+    });
+  }
+
   async function openSettingsDialog() {
     if (Swal.isVisible()) {
       return;
@@ -1302,6 +1410,11 @@
           el("setPass").placeholder = configured ? "Lascia vuota per non cambiarla" : "";
 
           el("setAutoOn").checked = Boolean(settings.auto.attiva);
+          dayBoxes().forEach(box => {
+            box.checked = settings.auto.giorni.includes(Number(box.dataset.day));
+            box.addEventListener("change", limitDays);
+          });
+          limitDays();
           el("setAutoTime").value = settings.auto.ora;
           el("setAutoFasce").value = settings.auto.fasce;
           el("setAutoState").textContent = describeAutoState(settings.autoStato);
@@ -1326,6 +1439,12 @@
         }
 
         const ferie = el("setFerie").value;
+        const days = dayBoxes().filter(box => box.checked).map(box => Number(box.dataset.day));
+
+        if (days.length === 0) {
+          Swal.showValidationMessage("Seleziona almeno un giorno lavorativo.");
+          return;
+        }
 
         try {
           // Il login di prova serve solo se le credenziali sono nuove o cambiate.
@@ -1338,7 +1457,8 @@
             auto: {
               attiva: el("setAutoOn").checked,
               ora: el("setAutoTime").value,
-              fasce: el("setAutoFasce").value.trim()
+              fasce: el("setAutoFasce").value.trim(),
+              giorni: days
             },
             avviso: { url: el("setHookUrl").value.trim(), token: el("setHookToken").value },
             ...(ferie === "" ? {} : { ferieOre: Number(ferie) })
