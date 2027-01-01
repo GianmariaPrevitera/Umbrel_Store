@@ -151,7 +151,8 @@
     .dot-blue   { background: #206bc4; }
     .dot-purple { background: #ae3ec9; }
 
-    .punch-dot.dot-blue {
+    /* Pallini successivi al primo, sovrapposti: festività lavorata (rosso + verde/giallo/viola) e straordinario (blu). */
+    .punch-dot.dot-over {
       margin-left: -14px;
       margin-right: 6px;
       position: relative;
@@ -705,14 +706,31 @@
       </tr>`;
   }
 
-  function punchesHtml(punches, day) {
+  /*
+   * Pallini di una timbratura, nell'ordine in cui compaiono (dal secondo in poi sono sovrapposti al primo):
+   *   - giorno normale: verde (regolare), giallo (trasferta), viola (smart working), rosso (assenza);
+   *   - festività lavorata: rosso + il colore di come hai lavorato (verde; giallo o viola se trasferta o
+   *     smart working, che già implicano il lavoro, quindi senza verde);
+   *   - straordinario: un pallino blu in più, su qualsiasi combinazione.
+   */
+  function punchDots(punch, isHoliday, hasOvertime) {
+    const base = punchType(punch).color;
+    const dots = isHoliday && !isAbsence(punch) ? ["red", base] : [base];
+
+    if (hasOvertime) {
+      dots.push("blue");
+    }
+
+    return dots;
+  }
+
+  function punchesHtml(punches, day, isHoliday = false) {
     return punches.map(punch => {
-      const showOvertimeDot = day.overtime > 0 && day.longest === punch;
+      const dots = punchDots(punch, isHoliday, day.overtime > 0 && day.longest === punch);
 
       return `
         <div class="punch">
-          <span class="punch-dot dot-${punchType(punch).color}"></span>
-          ${showOvertimeDot ? '<span class="punch-dot dot-blue" title="Straordinario"></span>' : ""}
+          ${dots.map((color, index) => `<span class="punch-dot dot-${color}${index ? " dot-over" : ""}"></span>`).join("")}
           <span>${escapeHtml(punch.time || "")}</span>
         </div>`;
     }).join("");
@@ -753,7 +771,9 @@
 
       const punches = Array.isArray(record.punches) ? record.punches : [];
       const day = summarizeDay(punches);
-      const tags = generateTags(punches, day.overtime, Array.isArray(record.tags) ? record.tags : []);
+      const extraTags = Array.isArray(record.tags) ? record.tags : [];
+      const isHoliday = extraTags.some(tag => tag.label === "Festività");
+      const tags = generateTags(punches, day.overtime, extraTags);
 
       totals.worked += day.ordinary;
       totals.overtime += day.overtime;
@@ -768,7 +788,7 @@
 
       rows.push(dayRow(
         date,
-        `<div class="punch-grid">${punchesHtml(punches, day)}</div>${notes}`,
+        `<div class="punch-grid">${punchesHtml(punches, day, isHoliday)}</div>${notes}`,
         hoursHtml(day),
         actionCell(date, day.hasShifts, week)
       ));
