@@ -658,9 +658,9 @@
   function generateTags(punches, overtimeMinutes, extraTags = []) {
     const tags = new Map();
 
-    // Tag della giornata non legati a una timbratura (es. festività su un giorno non lavorativo).
-    for (const label of extraTags) {
-      tags.set(label, "red");
+    // Tag della giornata non legati a una timbratura: {label, color} (festività, festività lavorata).
+    for (const tag of extraTags) {
+      tags.set(tag.label, tag.color);
     }
 
     for (const punch of punches) {

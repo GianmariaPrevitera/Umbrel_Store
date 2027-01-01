@@ -1102,7 +1102,7 @@ function costruisciAttendance(array $turni, array $assenze)
 /**
  * Festività nazionali del mese, con il nome nelle note. Nei giorni lavorativi sono assenze "Festività" (orario del
  * turno automatico, es. 09-13 e 14-18); negli altri (domeniche, sabati...) solo il tag, senza ore.
- * Se BadgeBox ha già turni o assenze in quel giorno, restano quelli.
+ * Se BadgeBox ha già turni o assenze in quel giorno restano quelli; se ci sono turni lavorati si aggiungono i tag Festività e Lavorato.
  */
 function aggiungiFestivita(array $attendance, $ym)
 {
@@ -1124,6 +1124,18 @@ function aggiungiFestivita(array $attendance, $ym)
         }
         $chiave = $anno . '-' . $mese . '-' . (int)substr($data, 8, 2);
         if (isset($attendance[$chiave])) {
+            // Festività lavorata: restano i turni reali, con il tag rosso "Festività" e quello verde "Lavorato".
+            $lavorato = false;
+            foreach ($attendance[$chiave]['punches'] as $punto) {
+                if (!isset($punto['type']) || $punto['type'] !== 'absence') {
+                    $lavorato = true;
+                }
+            }
+            if ($lavorato) {
+                $attendance[$chiave]['tags'] = [['label' => 'Festività', 'color' => 'red'], ['label' => 'Lavorato', 'color' => 'green']];
+                $nota = isset($attendance[$chiave]['note']) ? trim((string)$attendance[$chiave]['note']) : '';
+                $attendance[$chiave]['note'] = $nota !== '' ? "$nome · $nota" : $nome;
+            }
             continue;
         }
         if (in_array((int)date('N', strtotime($data)), $auto['giorni'], true)) {
@@ -1131,7 +1143,7 @@ function aggiungiFestivita(array $attendance, $ym)
                 return ['time' => $t[0] . ' - ' . $t[1], 'type' => 'absence', 'label' => 'Festività'];
             }, $tratti)];
         } else {
-            $voce = ['punches' => [], 'tags' => ['Festività']];
+            $voce = ['punches' => [], 'tags' => [['label' => 'Festività', 'color' => 'red']]];
         }
         $voce['note'] = $nome;
         $attendance[$chiave] = $voce;
