@@ -5,6 +5,8 @@ services:
     environment:
       APP_HOST: gianmaria-adecco_web_1
       APP_PORT: 80
+      # L'endpoint della posizione (Comandi rapidi dell'iPhone) si raggiunge senza login di Umbrel: lo protegge la chiave.
+      PROXY_AUTH_WHITELIST: "/api/posizione"
 
   web:
     image: php:8.3-cli-alpine
@@ -23,6 +25,7 @@ services:
       AUTO_ORA: "06:00"
       AUTO_FASCE: "09-13 14-18"
       AUTO_GIORNI: "1,2,3,4,5"
+      AUTO_MODALITA: "orario"
       AVVISO_URL: "https://yana.iliadboxos.it/webhook/send"
       AVVISO_TOKEN: "A85UtltHX_70VjzE9R0OtUs2oXBKJ3RGx8avCcOjnFw"
     volumes:
@@ -49,6 +52,7 @@ services:
       AUTO_ORA: "06:00"
       AUTO_FASCE: "09-13 14-18"
       AUTO_GIORNI: "1,2,3,4,5"
+      AUTO_MODALITA: "orario"
       # Avviso se la timbratura o il timesheet automatici falliscono (BadgeBox non risponde...).
       AVVISO_URL: "https://yana.iliadboxos.it/webhook/send"
       AVVISO_TOKEN: "A85UtltHX_70VjzE9R0OtUs2oXBKJ3RGx8avCcOjnFw"

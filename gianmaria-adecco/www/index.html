@@ -1346,6 +1346,40 @@
           </label>`).join("")}
         </div>
       </div>
+      <div class="mb-2">
+        <label class="form-label" for="setAutoMode">Quando timbrare</label>
+        <select class="form-select" id="setAutoMode">
+          <option value="orario">All'ora impostata</option>
+          <option value="posizione">Quando ricevo la posizione dal telefono</option>
+        </select>
+      </div>
+      <div id="setPosBox" hidden class="mb-2">
+        <div class="mb-2">
+          <label class="form-label" for="setCity">Città di lavoro</label>
+          <input class="form-control" type="text" id="setCity" maxlength="200"
+            placeholder="Milano" autocomplete="off">
+          <div class="text-secondary small">
+            Se il telefono invia una di queste città timbra come regolare, altrimenti come trasferta.
+            Più nomi separati da virgola (es. Milano, Milan).
+          </div>
+        </div>
+        <div class="mb-2">
+          <label class="form-label" for="setKeyUrl">Indirizzo per i Comandi rapidi</label>
+          <input class="form-control" type="text" id="setKeyUrl" readonly>
+        </div>
+        <div class="mb-1">
+          <label class="form-label" for="setKey">Chiave</label>
+          <div class="input-group">
+            <input class="form-control" type="text" id="setKey" readonly>
+            <button class="btn" type="button" id="setKeyBtn">Genera nuova chiave</button>
+          </div>
+        </div>
+        <div class="text-secondary small">
+          Comandi rapidi, "Ottieni contenuti URL": metodo POST, corpo JSON con il campo <code>citta</code>
+          (la città dalla posizione) e intestazione <code>Authorization: Bearer &lt;chiave&gt;</code>.
+          La chiave si vede solo quando la generi e sostituisce la precedente.
+        </div>
+      </div>
       <div class="row g-2 mb-1">
         <div class="col-sm-4">
           <label class="form-label" for="setAutoTime">Ora</label>
@@ -1358,7 +1392,7 @@
         </div>
       </div>
       <div class="text-secondary small">
-        Nei giorni lavorativi, all'ora indicata, timbra il turno; l'ultimo giorno lavorativo della settimana invia anche il timesheet.
+        Nei giorni lavorativi timbra il turno (all'ora indicata o alla ricezione della posizione); l'ultimo giorno lavorativo della settimana invia anche il timesheet.
         Fasce che si toccano (09-13 13-18) = turno senza pausa.
       </div>
       <div class="text-secondary small mb-4" id="setAutoState"></div>
@@ -1420,6 +1454,24 @@
     });
   }
 
+  // Modalità di timbratura: con "posizione" si mostrano città e chiave e l'ora non serve.
+  function showMode() {
+    const byPosition = el("setAutoMode").value === "posizione";
+
+    el("setPosBox").hidden = !byPosition;
+    el("setAutoTime").disabled = byPosition;
+  }
+
+  async function generateKey() {
+    try {
+      const result = await postJson(apiUrl("posizione-chiave"), {});
+
+      el("setKey").value = result.chiave;
+    } catch (error) {
+      Swal.showValidationMessage(escapeHtml(errorText(error)));
+    }
+  }
+
   async function openSettingsDialog() {
     if (Swal.isVisible()) {
       return;
@@ -1463,6 +1515,14 @@
           el("setHookUrl").value = settings.avviso.url;
           el("setHookToken").placeholder = settings.avviso.tokenImpostato ? "Lascia vuoto per non cambiarlo" : "";
 
+          el("setAutoMode").value = settings.auto.modalita;
+          el("setCity").value = settings.posizione.cittaLavoro;
+          el("setKey").placeholder = settings.posizione.chiaveImpostata ? "Già generata (non visibile)" : "Non ancora generata";
+          el("setKeyUrl").value = new URL("api/posizione", document.baseURI).href;
+          el("setAutoMode").addEventListener("change", showMode);
+          el("setKeyBtn").addEventListener("click", generateKey);
+          showMode();
+
           el("setFerie").value = settings.ferieOre;
           el("setBaseUrl").value = settings.baseUrl;
         } catch (error) {
@@ -1480,6 +1540,12 @@
         }
 
         const ferie = el("setFerie").value;
+        const byPosition = el("setAutoMode").value === "posizione";
+
+        if (byPosition && el("setCity").value.trim() === "") {
+          Swal.showValidationMessage("Indica la città di lavoro.");
+          return;
+        }
         const days = dayBoxes().filter(box => box.checked).map(box => Number(box.dataset.day));
 
         if (days.length === 0) {
@@ -1497,11 +1563,13 @@
             baseUrl: el("setBaseUrl").value.trim(),
             auto: {
               attiva: el("setAutoOn").checked,
-              ora: el("setAutoTime").value,
+              ...(byPosition ? {} : { ora: el("setAutoTime").value }),
               fasce: el("setAutoFasce").value.trim(),
-              giorni: days
+              giorni: days,
+              modalita: el("setAutoMode").value
             },
             avviso: { url: el("setHookUrl").value.trim(), token: el("setHookToken").value },
+            posizione: { cittaLavoro: el("setCity").value.trim() },
             ...(ferie === "" ? {} : { ferieOre: Number(ferie) })
           });
         } catch (error) {

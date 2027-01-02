@@ -14,11 +14,13 @@
  *   GET  api/impostazioni                  impostazioni generali + credenziali + esito dell'ultima esecuzione automatica
  *   POST api/impostazioni-salva            {"baseUrl","auto":{"attiva","ora","fasce","giorni":[1..7, al massimo 5]},"avviso":{"url","token"},"ferieOre"}
  *   GET  api/auto-stato                    esiti dell'ultima timbratura / timesheet automatici
+ *   POST api/posizione                     {"citta"}  con Authorization: Bearer <chiave>: timbra (regolare se la città è di lavoro, altrimenti trasferta)
+ *   POST api/posizione-chiave              {}         genera una nuova chiave per api/posizione
  *   POST api/auto-esegui                   {}                              esegue subito timbratura (e, a fine settimana, timesheet) come lo scheduler
  * Le modifiche manuali sono ammesse solo per la settimana corrente (lunedì-domenica); non si può timbrare dopo oggi.
  *
  * Impostazioni generali: settings.json nella cartella dati (DATA_DIR, di default ./data). Per ogni voce vale
- * il valore salvato dalla pagina, altrimenti la variabile d'ambiente (BASE_URL, AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE, AUTO_GIORNI,
+ * il valore salvato dalla pagina, altrimenti la variabile d'ambiente (BASE_URL, AUTO_ATTIVA, AUTO_ORA, AUTO_FASCE, AUTO_GIORNI, AUTO_MODALITA, CITTA_LAVORO,
  * AVVISO_URL, AVVISO_TOKEN), altrimenti il predefinito. Le credenziali BadgeBox stanno in credentials.json.
  *
  * Base URL (come Jellyfin e Navidrome): se impostato (es. /adecco) l'app risponde su /adecco/ oltre che sulla
@@ -351,6 +353,10 @@ function impostazioni()
     } catch (Errore $e) {
         $giorni = [1, 2, 3, 4, 5];
     }
+    $modalita = (string)$salvato('auto', 'modalita', ambiente('AUTO_MODALITA', 'orario'));
+    if (!in_array($modalita, ['orario', 'posizione'], true)) {
+        $modalita = 'orario';
+    }
     $attivaEnv = !in_array(strtolower(trim((string)ambiente('AUTO_ATTIVA', '1'))), ['0', 'no', 'false', 'off'], true);
     return [
         'baseUrl' => $base,
@@ -359,6 +365,11 @@ function impostazioni()
             'ora' => (string)$salvato('auto', 'ora', ambiente('AUTO_ORA', '06:00')),
             'fasce' => (string)$salvato('auto', 'fasce', ambiente('AUTO_FASCE', '09-13 14-18')),
             'giorni' => $giorni,
+            'modalita' => $modalita,
+        ],
+        'posizione' => [
+            'cittaLavoro' => (string)$salvato('posizione', 'cittaLavoro', ambiente('CITTA_LAVORO', '')),
+            'chiave' => (string)$salvato('posizione', 'chiave', ''),
         ],
         'avviso' => [
             'url' => (string)$salvato('avviso', 'url', ambiente('AVVISO_URL', '')),
@@ -381,9 +392,36 @@ function statoImpostazioni()
         'auto' => $i['auto'],
         'avviso' => ['url' => $i['avviso']['url'], 'tokenImpostato' => $i['avviso']['token'] !== ''],
         'ferieOre' => $i['ferieOre'],
+        'posizione' => ['cittaLavoro' => $i['posizione']['cittaLavoro'], 'chiaveImpostata' => $i['posizione']['chiave'] !== ''],
         'credenziali' => statoConfigurazione(),
         'autoStato' => $esiti ?: new stdClass(),
     ];
+}
+
+/** Scrive settings.json in modo atomico (permessi 0600: può contenere la chiave della posizione). */
+function scriviFileImpostazioni(array $s)
+{
+    $cartella = cartellaDati();
+    if (!is_dir($cartella) && !@mkdir($cartella, 0700, true)) {
+        throw new Errore('impossibile creare la cartella dati.');
+    }
+    $file = fileImpostazioni();
+    $tmp = $file . '.tmp';
+    if (@file_put_contents($tmp, json_encode($s, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false
+        || !@chmod($tmp, 0600) || !@rename($tmp, $file)) {
+        @unlink($tmp);
+        throw new Errore('impossibile salvare le impostazioni (cartella dati non scrivibile).');
+    }
+}
+
+/** Genera (e salva) una nuova chiave per l'endpoint della posizione; la vecchia smette di valere. */
+function generaChiavePosizione()
+{
+    $s = leggiImpostazioniSalvate();
+    $s['posizione'] = isset($s['posizione']) && is_array($s['posizione']) ? $s['posizione'] : [];
+    $s['posizione']['chiave'] = bin2hex(random_bytes(16));
+    scriviFileImpostazioni($s);
+    return ['chiave' => $s['posizione']['chiave']];
 }
 
 /** Valida e salva le sole voci presenti nel corpo; le altre restano come sono. */
@@ -402,8 +440,9 @@ function salvaImpostazioni(array $corpo)
         $orario = isset($a['ora']) && is_string($a['ora']) ? trim($a['ora']) : $ora['ora'];
         $fasce = isset($a['fasce']) && is_string($a['fasce']) ? preg_replace('/\s+/', ' ', trim($a['fasce'])) : $ora['fasce'];
         $giorni = array_key_exists('giorni', $a) ? $a['giorni'] : $ora['giorni'];
-        $conf = costruisciConfigAuto($attiva, $orario, $fasce, $giorni);   // solleva Errore se non valide
-        $s['auto'] = ['attiva' => $conf['attiva'], 'ora' => $conf['ora'], 'fasce' => $fasce, 'giorni' => $conf['giorni']];
+        $modalita = isset($a['modalita']) && is_string($a['modalita']) ? $a['modalita'] : $ora['modalita'];
+        $conf = costruisciConfigAuto($attiva, $orario, $fasce, $giorni, $modalita);   // solleva Errore se non valide
+        $s['auto'] = ['attiva' => $conf['attiva'], 'ora' => $conf['ora'], 'fasce' => $fasce, 'giorni' => $conf['giorni'], 'modalita' => $conf['modalita']];
     }
 
     if (isset($corpo['avviso']) && is_array($corpo['avviso'])) {
@@ -431,17 +470,16 @@ function salvaImpostazioni(array $corpo)
         $s['ferieOre'] = round((float)$corpo['ferieOre'], 2);
     }
 
-    $cartella = cartellaDati();
-    if (!is_dir($cartella) && !@mkdir($cartella, 0700, true)) {
-        throw new Errore('impossibile creare la cartella dati.');
+    if (isset($corpo['posizione']) && is_array($corpo['posizione']) && array_key_exists('cittaLavoro', $corpo['posizione'])) {
+        $citta = is_string($corpo['posizione']['cittaLavoro']) ? trim($corpo['posizione']['cittaLavoro']) : '';
+        if (strlen($citta) > 200) {
+            throw new Errore('elenco delle città troppo lungo.');
+        }
+        $s['posizione'] = isset($s['posizione']) && is_array($s['posizione']) ? $s['posizione'] : [];
+        $s['posizione']['cittaLavoro'] = $citta;
     }
-    $file = fileImpostazioni();
-    $tmp = $file . '.tmp';
-    if (@file_put_contents($tmp, json_encode($s, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) === false
-        || !@chmod($tmp, 0600) || !@rename($tmp, $file)) {
-        @unlink($tmp);
-        throw new Errore('impossibile salvare le impostazioni (cartella dati non scrivibile).');
-    }
+
+    scriviFileImpostazioni($s);
     return statoImpostazioni();
 }
 
@@ -1417,9 +1455,12 @@ function inviaAvviso($testo)
  * Valida e prepara la configurazione della timbratura automatica (ora HH:MM, fasce "09-13 14-18", giorni lavorativi).
  * Due fasce che si toccano ("09-13 13-18") diventano un turno unico senza pausa (09:00-18:00).
  */
-function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto, $giorniValore = [1, 2, 3, 4, 5])
+function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto, $giorniValore = [1, 2, 3, 4, 5], $modalita = 'orario')
 {
     $giorni = normalizzaGiorni($giorniValore);
+    if (!in_array($modalita, ['orario', 'posizione'], true)) {
+        throw new Errore('modalità non valida (orario o posizione).');
+    }
     $ora = normalizzaOra(trim((string)$oraTesto));
     if ($ora === null) {
         throw new Errore('ora della timbratura automatica non valida (formato HH:MM).');
@@ -1440,14 +1481,14 @@ function costruisciConfigAuto($attiva, $oraTesto, $fasceTesto, $giorniValore = [
             $fasce = [$inizio1 . '-' . $fine2];
         }
     }
-    return ['attiva' => (bool)$attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'giorni' => $giorni, 'turno' => turnoDaFasce($fasce)];
+    return ['attiva' => (bool)$attiva, 'ora' => $ora, 'fasce' => implode(' ', $fasce), 'giorni' => $giorni, 'modalita' => $modalita, 'turno' => turnoDaFasce($fasce)];
 }
 
 /** Configurazione automatica in vigore (dalle impostazioni, riletta a ogni giro dello scheduler). */
 function configAutomazione()
 {
     $a = impostazioni()['auto'];
-    return costruisciConfigAuto($a['attiva'], $a['ora'], $a['fasce'], $a['giorni']);
+    return costruisciConfigAuto($a['attiva'], $a['ora'], $a['fasce'], $a['giorni'], $a['modalita']);
 }
 
 // -- festivi nazionali: API Nager.Date (con cache nella cartella dati), calendario interno se non risponde --
@@ -1569,7 +1610,7 @@ function scriviStatoAuto(array $stato)
  * Timbra il giorno se serve. Ritorna ['esito' => 'timbrato'|'saltato', 'messaggio' => ...];
  * Errore se qualcosa non va (non si riprova: parte un avviso). Sicura da ripetere: se il turno esiste già non ne crea un altro.
  */
-function eseguiAutomazione($giorno, array $conf)
+function eseguiAutomazione($giorno, array $conf, $tipo = TIPO_NORMALE)
 {
     $data = new DateTimeImmutable($giorno);
     if (!in_array((int)$data->format('N'), $conf['giorni'], true)) {
@@ -1578,7 +1619,7 @@ function eseguiAutomazione($giorno, array $conf)
     if (in_array($giorno, festiviItalia((int)$data->format('Y')), true)) {
         return ['esito' => 'saltato', 'messaggio' => 'festivo nazionale'];
     }
-    return conClient(leggiCredenziali(), function ($bb) use ($giorno, $conf) {
+    return conClient(leggiCredenziali(), function ($bb) use ($giorno, $conf, $tipo) {
         $risposta = $bb->leggiTurni($giorno, $giorno);
         foreach ($risposta['records'] as $t) {
             if (is_array($t) && isset($t['day']) && $t['day'] === $giorno) {
@@ -1591,8 +1632,9 @@ function eseguiAutomazione($giorno, array $conf)
                 return ['esito' => 'saltato', 'messaggio' => 'assenza' . ($a['label'] !== '' ? ' (' . $a['label'] . ')' : '')];
             }
         }
-        $bb->creaTurno($giorno, $conf['turno']);
-        return ['esito' => 'timbrato', 'messaggio' => descriviTimbratura($giorno, $conf['turno'])];
+        $bb->creaTurno($giorno, $conf['turno'], $tipo);
+        $etichetta = isset(ETICHETTE_TIPO[$tipo]) ? ETICHETTE_TIPO[$tipo] : '';
+        return ['esito' => 'timbrato', 'messaggio' => descriviTimbratura($giorno, $conf['turno'], $etichetta)];
     });
 }
 
@@ -1655,7 +1697,7 @@ function compitoDaEseguire(array $prec, $oggi, DateTimeImmutable $adesso, array 
  * Un giro di controllo: timbratura del giorno e, a fine settimana, timesheet. Ogni compito ha il suo stato
  * (auto-stato.json); un errore non si ritenta, manda un avviso. Ritorna gli esiti dei compiti eseguiti in questo giro.
  */
-function passoAutomazione(array $conf, $forza = false)
+function passoAutomazione(array $conf, $forza = false, $posizione = null)
 {
     $adesso = new DateTimeImmutable('now');
     $oggi = $adesso->format('Y-m-d');
@@ -1663,25 +1705,36 @@ function passoAutomazione(array $conf, $forza = false)
     if (isset($stato['giorno'])) {
         $stato = ['timbratura' => $stato];   // formato delle versioni 1.5.x
     }
+    $tipo = $posizione !== null ? $posizione['tipo'] : TIPO_NORMALE;
     $eseguiti = [];
     foreach (['timbratura', 'timesheet'] as $nome) {
         $prec = isset($stato[$nome]) && is_array($stato[$nome]) ? $stato[$nome] : [];
         if ($nome === 'timesheet' && !$forza && (int)$adesso->format('N') !== max($conf['giorni'])) {
             continue;
         }
-        if (!$forza && !compitoDaEseguire($prec, $oggi, $adesso, $conf)) {
-            continue;
+        if (!$forza) {
+            if ($posizione === null) {
+                // Scheduler: in modalità posizione lavora solo chi manda la posizione.
+                if ($conf['modalita'] === 'posizione' || !compitoDaEseguire($prec, $oggi, $adesso, $conf)) {
+                    continue;
+                }
+            } elseif (isset($prec['giorno'], $prec['esito']) && $prec['giorno'] === $oggi && $prec['esito'] !== 'errore') {
+                continue;   // già fatto (o saltato) oggi; un errore si può ritentare alla prossima posizione
+            }
         }
         $fatti = isset($prec['giorno'], $prec['fatti']) && $prec['giorno'] === $oggi && is_array($prec['fatti'])
             ? $prec['fatti'] : [];
         try {
-            $r = $nome === 'timbratura' ? eseguiAutomazione($oggi, $conf) : eseguiTimesheetAutomatico($conf, $fatti);
+            $r = $nome === 'timbratura' ? eseguiAutomazione($oggi, $conf, $tipo) : eseguiTimesheetAutomatico($conf, $fatti);
         } catch (Errore $e) {
             $r = ['esito' => 'errore', 'messaggio' => $e->getMessage()];
         }
         $nuovo = ['giorno' => $oggi, 'esito' => $r['esito'], 'messaggio' => $r['messaggio'], 'aggiornato' => $adesso->format('c')];
         if ($nome === 'timesheet') {
             $nuovo['fatti'] = $fatti;
+        } elseif ($posizione !== null) {
+            $nuovo['citta'] = $posizione['citta'];
+            $nuovo['tipo'] = $tipo;
         }
         $stato[$nome] = $nuovo;
         scriviStatoAuto($stato);
@@ -1692,6 +1745,99 @@ function passoAutomazione(array $conf, $forza = false)
         $eseguiti[$nome] = $nuovo;
     }
     return $eseguiti;
+}
+
+// -- posizione dal telefono (Comandi rapidi dell'iPhone) --
+
+/** Minuscolo, senza accenti né punteggiatura: "Milano", "milano " e "MILANO" sono la stessa città. */
+function normalizzaCitta($testo)
+{
+    $t = function_exists('mb_strtolower') ? mb_strtolower(trim((string)$testo), 'UTF-8') : strtolower(trim((string)$testo));
+    $t = strtr($t, ['à' => 'a', 'á' => 'a', 'è' => 'e', 'é' => 'e', 'ì' => 'i', 'í' => 'i', 'ò' => 'o', 'ó' => 'o', 'ù' => 'u', 'ú' => 'u']);
+    return trim((string)preg_replace('/[^a-z0-9]+/', ' ', $t));
+}
+
+/** La città ricevuta è una delle città di lavoro (elenco separato da virgole)? */
+function cittaDiLavoro($citta, $elenco)
+{
+    $cercata = normalizzaCitta($citta);
+    foreach (preg_split('/[,;]/', (string)$elenco) as $voce) {
+        if (normalizzaCitta($voce) !== '' && normalizzaCitta($voce) === $cercata) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Posizione ricevuta: in modalità "posizione" timbra il giorno (con le stesse regole dell'orario: giorni
+ * lavorativi, festivi, turno già presente, assenze) come regolare se la città è di lavoro, altrimenti come
+ * trasferta. L'ultimo giorno lavorativo della settimana invia anche il timesheet.
+ */
+function ricevutaPosizione(array $corpo)
+{
+    $conf = configAutomazione();
+    if (!$conf['attiva']) {
+        return ['esito' => 'saltato', 'messaggio' => 'timbratura automatica disattivata'];
+    }
+    if ($conf['modalita'] !== 'posizione') {
+        return ['esito' => 'saltato', 'messaggio' => 'la timbratura è impostata a orario: posizione ignorata'];
+    }
+    $citta = '';
+    foreach (['citta', 'città', 'city'] as $chiave) {
+        if (isset($corpo[$chiave]) && is_string($corpo[$chiave]) && trim($corpo[$chiave]) !== '') {
+            $citta = trim($corpo[$chiave]);
+            break;
+        }
+    }
+    if ($citta === '' || strlen($citta) > 100) {
+        throw new Errore('città mancante o non valida (campo "citta").');
+    }
+    $elenco = impostazioni()['posizione']['cittaLavoro'];
+    if (trim($elenco) === '') {
+        throw new Errore('imposta la città di lavoro nelle Impostazioni.');
+    }
+    $tipo = cittaDiLavoro($citta, $elenco) ? TIPO_NORMALE : '252';
+    $eseguiti = passoAutomazione($conf, false, ['citta' => $citta, 'tipo' => $tipo]);
+    $tim = isset($eseguiti['timbratura']) ? $eseguiti['timbratura'] : null;
+    return [
+        'esito' => $tim ? $tim['esito'] : 'saltato',
+        'messaggio' => $tim ? $tim['messaggio'] : 'oggi è già stato elaborato',
+        'citta' => $citta,
+        'tipo' => $tipo === '252' ? 'trasferta' : 'normale',
+        'eseguiti' => $eseguiti ?: new stdClass(),
+    ];
+}
+
+/** Chiave dell'endpoint: Authorization: Bearer <chiave>, oppure X-Api-Key, oppure il campo "chiave". */
+function chiaveRichiesta(array $corpo)
+{
+    $h = isset($_SERVER['HTTP_AUTHORIZATION']) ? trim((string)$_SERVER['HTTP_AUTHORIZATION']) : '';
+    if (stripos($h, 'Bearer ') === 0) {
+        return trim(substr($h, 7));
+    }
+    if (!empty($_SERVER['HTTP_X_API_KEY'])) {
+        return trim((string)$_SERVER['HTTP_X_API_KEY']);
+    }
+    return isset($corpo['chiave']) && is_string($corpo['chiave']) ? trim($corpo['chiave']) : '';
+}
+
+/** Corpo della richiesta della posizione: JSON oppure modulo (i Comandi rapidi possono mandare entrambi). */
+function leggiCorpoPosizione()
+{
+    if (!isset($_SERVER['REQUEST_METHOD']) || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        rispondiJson(405, ['error' => 'serve una richiesta POST']);
+    }
+    $tipo = isset($_SERVER['CONTENT_TYPE']) ? $_SERVER['CONTENT_TYPE'] : (isset($_SERVER['HTTP_CONTENT_TYPE']) ? $_SERVER['HTTP_CONTENT_TYPE'] : '');
+    if (stripos($tipo, 'application/json') === 0) {
+        $testo = (string)file_get_contents('php://input', false, null, 0, MAX_CORPO + 1);
+        $corpo = $testo === '' || strlen($testo) > MAX_CORPO ? null : json_decode($testo, true);
+        if (!is_array($corpo)) {
+            rispondiJson(400, ['error' => 'richiesta non valida']);
+        }
+        return $corpo;
+    }
+    return $_POST;
 }
 
 /** Ciclo infinito del servizio scheduler: a ogni giro rilegge le impostazioni, quindi non serve riavviarlo. */
@@ -1706,7 +1852,8 @@ function automazione()
             $nomi = implode('-', array_map(function ($g) {
                 return NOMI_GIORNI[$g];
             }, $conf['giorni']));
-            $stato = $conf['attiva'] ? "attiva: $nomi dalle {$conf['ora']}, turno {$conf['fasce']}." : 'disattivata.';
+            $quando = $conf['modalita'] === 'posizione' ? 'alla ricezione della posizione' : "dalle {$conf['ora']}";
+            $stato = $conf['attiva'] ? "attiva: $nomi $quando, turno {$conf['fasce']}." : 'disattivata.';
             if ($stato !== $ultimoStato) {
                 logAuto("timbratura automatica $stato");
                 $ultimoStato = $stato;
@@ -1763,7 +1910,7 @@ function azioneRichiesta()
     }
     $percorso = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/', PHP_URL_PATH);
     $nome = basename(is_string($percorso) ? $percorso : '/');
-    return in_array($nome, ['dati', 'timbra', 'elimina-giorno', 'timesheet', 'config', 'config-salva', 'impostazioni', 'impostazioni-salva', 'auto-stato', 'auto-esegui', 'ferie'], true) ? $nome : '';
+    return in_array($nome, ['dati', 'timbra', 'elimina-giorno', 'timesheet', 'config', 'config-salva', 'impostazioni', 'impostazioni-salva', 'auto-stato', 'auto-esegui', 'ferie', 'posizione', 'posizione-chiave'], true) ? $nome : '';
 }
 
 /** Serve la pagina index.html (o presenze.html), riletta a ogni richiesta. */
@@ -1836,6 +1983,19 @@ function principale()
             rispondiJson(200, statoImpostazioni());
         } elseif ($azione === 'impostazioni-salva') {
             rispondiJson(200, salvaImpostazioni(leggiCorpoJson()));
+        } elseif ($azione === 'posizione-chiave') {
+            leggiCorpoJson();
+            rispondiJson(200, generaChiavePosizione());
+        } elseif ($azione === 'posizione') {
+            // Senza login di Umbrel: si autentica con la chiave generata dalle Impostazioni.
+            $corpo = leggiCorpoPosizione();
+            $attesa = impostazioni()['posizione']['chiave'];
+            $fornita = chiaveRichiesta($corpo);
+            if ($attesa === '' || $fornita === '' || !hash_equals($attesa, $fornita)) {
+                usleep(400000);   // rallenta i tentativi a caso
+                rispondiJson($attesa === '' ? 403 : 401, ['error' => $attesa === '' ? 'chiave non ancora generata (Impostazioni)' : 'chiave non valida']);
+            }
+            rispondiJson(200, ricevutaPosizione($corpo));
         } elseif ($azione === 'auto-stato') {
             rispondiJson(200, statoImpostazioni()['autoStato']);
         } elseif ($azione === 'auto-esegui') {

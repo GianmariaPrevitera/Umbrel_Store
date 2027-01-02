@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gianmaria-adecco
 category: automation
 name: Adecco
-version: "2.4.5"
+version: "2.5.0"
 tagline: Registro presenze e timbrature su Adecco BadgeBox
 icon: https://raw.githubusercontent.com/GianmariaPrevitera/Umbrel_Store/master/gianmaria-adecco/icon.svg
 description: >-
@@ -13,6 +13,9 @@ description: >-
 
 
   Nei giorni lavorativi (di default lunedì-venerdì, a scelta dalle Impostazioni), alle 06:00, l'app timbra in automatico il turno 09-13 / 14-18 in background (salta festivi nazionali, assenze e giorni già timbrati). L'ultimo giorno lavorativo della settimana invia anche il timesheet. Se BadgeBox non risponde non riprova e manda un avviso al webhook.
+
+
+  La timbratura può partire alla ricezione della posizione dal telefono (Comandi rapidi dell'iPhone): nella città di lavoro è regolare, altrove è trasferta.
 
 
   Dal pulsante + si inserisce un turno oppure si invia una richiesta di ferie (anche per più giorni).
@@ -33,6 +36,6 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  Nelle festività in smart working o trasferta non compare il tag Lavorato.
+  Timbratura alla ricezione della posizione (Comandi rapidi): città di lavoro = regolare, altre città = trasferta. Nuova chiave e città nelle Impostazioni.
 submitter: Gianmaria
 submission: https://github.com/GianmariaPrevitera/Umbrel_Store
